@@ -38,6 +38,10 @@
         ]
       }
     ],
+    "electronLanguages": [
+      "en-US",
+      "it"
+    ],
     "directories": {
       "output": "release",
       "buildResources": "assets"

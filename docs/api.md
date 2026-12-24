@@ -1,12 +1,12 @@
 # Local API
 
-Base address: `http://127.0.0.1:7411`. Requests must come from this computer, and a browser page only from Quarry itself. Changes need `Content-Type: application/json`. Errors are `{"error":{"message","type","code"}}`.
+Base address: `http://127.0.0.1:7411`. Requests must come from this computer (on Linux, from the same user), and a browser page only from Quarry itself. Changes under `/api` need `Content-Type: application/json`. Errors are `{"error":{"message","type","code"}}`.
 
 ## Models
 
 | Request | Does |
 | --- | --- |
-| `GET /v1/models` | Lists usable models. `status.value` is `loaded` or `unloaded`. |
+| `GET /v1/models` | Lists models that are complete and whose engine is installed. `status.value` is `loaded` or `unloaded`. |
 | `POST /v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/responses`, `/v1/embeddings` | Loads the request's `model` if needed, then passes the request to its engine. The engine decides which of these it supports. |
 | `POST /v1/images/generations` | The same for an image model. Accepts `prompt`, `size`, `n`, `steps`, `cfg`, `seed`, `negative_prompt`. |
 

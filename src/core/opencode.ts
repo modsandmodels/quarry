@@ -27,9 +27,16 @@ async function read(): Promise<{ file: string; text: string; conf: any }> {
   let conf: any;
   try { conf = text.trim() ? JSON.parse(text) : { $schema: "https://opencode.ai/config.json" }; }
   catch { throw new UserError(`${file} contiene commenti o errori: Quarry non lo modifica.`, 409); }
+  if (losesDigits(text)) throw new UserError(`${file} contiene numeri troppo lunghi per essere riscritti uguali: Quarry non lo modifica.`, 409);
   if (!conf || typeof conf !== "object" || Array.isArray(conf)) throw new UserError(`${file} non è un oggetto JSON.`, 409);
   if (conf.providers !== undefined && (typeof conf.providers !== "object" || !conf.providers || Array.isArray(conf.providers))) throw new UserError(`"providers" in ${file} non è valido.`, 409);
   return { file, text, conf };
+}
+
+/** Numbers JavaScript would change by reading and writing them back. */
+function losesDigits(text: string): boolean {
+  const numbers = text.replace(/"(?:\\.|[^"\\])*"/g, "").match(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g) ?? [];
+  return numbers.some((t) => (/^-?\d+$/.test(t) ? BigInt(t) !== BigInt(Number(t)) : t.replace(/[eE].*|\D/g, "").replace(/^0+/, "").length > 15));
 }
 
 /** Only the "quarry" provider is written. Everything else in the file is kept as it is. */

@@ -10,7 +10,7 @@ await q.store.load();
 const server = createServer(q, { uiDir: path.join(path.dirname(fileURLToPath(import.meta.url)), "ui") });
 let port: number;
 // Take the port first: a second copy must not touch the first one's engine.
-try { port = await listen(server, q.store.config.port); } catch (e) { console.error((e as Error).message); process.exit(1); }
+try { q.port = port = await listen(server, q.store.config.port); } catch (e) { console.error((e as Error).message); process.exit(1); }
 await q.start();
 console.log(`Quarry è in ascolto su http://127.0.0.1:${port}`);
 let closing = false;

@@ -42,7 +42,11 @@ export class Store {
   private queue: Promise<unknown> = Promise.resolve();
   constructor(home: string) { this.file = path.join(home, "config.json"); }
 
-  async load(): Promise<void> {
+  private loaded: Promise<void> | null = null;
+  /** Read the file, once: the window and the core both ask at startup. */
+  load(): Promise<void> { return this.loaded ??= this.read(); }
+
+  private async read(): Promise<void> {
     const text = await fs.readFile(this.file, "utf8").catch((e) => { if (e.code === "ENOENT") return null; throw e; });
     if (text === null) return;
     try { this.config = validateConfig({ ...structuredClone(DEFAULTS), ...JSON.parse(text) }); }

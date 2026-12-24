@@ -28,7 +28,7 @@ Put a file in the `backends` folder of the Quarry settings (`~/.config/quarry/ba
 
 | Field | Meaning |
 | --- | --- |
-| `executable` | Its name, without `.exe`. Looked up in the chosen folder, its `bin` and `build/bin`, then `PATH`. |
+| `executable` | Its name, without `.exe`. Looked up in the chosen folder, its `bin` and `build/bin`. Without a chosen folder, in `PATH`. |
 | `args` | `{model}`, `{id}`, `{port}` and any option key are filled in. `{port}` is required. No shell is involved. |
 | `options` | Shown in the model's options, under **Avanzate** unless `"basic": true`. Types: `number`, `text`, `select`, `switch`, `path`. |
 | `health` | A path that answers 200 once the model is ready. Without it, `/health` is read and `loaded: false` or `loading: true` mean not yet. |

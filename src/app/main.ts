@@ -49,7 +49,8 @@ else {
     powerMonitor.on("shutdown", () => app.quit());
     try {
       await q.store.load();
-      url = `http://127.0.0.1:${await listen(server, q.store.config.port)}/`;
+      q.port = await listen(server, q.store.config.port);
+      url = `http://127.0.0.1:${q.port}/`;
       await q.start();
     } catch (e) {
       dialog.showErrorBox("Quarry non può partire", `${(e as Error).message}\n\nChiudi l'altro programma, oppure cambia "port" in ${q.store.file}.`);
@@ -58,7 +59,7 @@ else {
     }
     session.defaultSession.setPermissionRequestHandler((_w, _p, done) => done(false));
     ipcMain.handle("pick", async (_e, kind: string) => {
-      const r = await dialog.showOpenDialog(win!, { properties: [kind === "folder" ? "openDirectory" : "openFile"], filters: kind === "folder" ? [] : [{ name: "Modelli", extensions: ["gguf", "basalt", "json"] }, { name: "Tutti i file", extensions: ["*"] }] });
+      const r = await dialog.showOpenDialog(win!, { properties: [kind === "folder" ? "openDirectory" : "openFile"], filters: kind === "folder" ? [] : [{ name: "Modelli", extensions: ["gguf", "basalt", "json", "safetensors"] }, { name: "Tutti i file", extensions: ["*"] }] });
       return r.canceled ? null : r.filePaths[0] ?? null;
     });
     Menu.setApplicationMenu(null);

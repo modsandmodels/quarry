@@ -54,6 +54,8 @@ export class Engine {
   private pumping = false;
   private closed = false;
   private abortLoad: AbortController | null = null;
+  /** An engine on its way out. Nothing starts, and Quarry does not quit, until it is gone. */
+  private stopping: Promise<void> | null = null;
 
   constructor(deps: EngineDeps) { this.deps = deps; }
 
@@ -78,6 +80,7 @@ export class Engine {
       signal?.addEventListener("abort", () => {
         if (ticket.done) return;
         this.settle(ticket, () => reject(new UserError("Richiesta annullata.", 499)));
+        void this.pump(); // it may have been holding back requests for the loaded model
       }, { once: true });
       this.queue.push(ticket);
       this.set({});
@@ -135,6 +138,7 @@ export class Engine {
 
   private async swap(id: string): Promise<void> {
     const prepared = await this.deps.prepare(id); // the current model keeps running if this throws
+    if (!this.queue.some((t) => t.id === id)) return; // everyone who asked has left
     await this.stopRunning();
     if (this.closed) throw new UserError("Quarry si sta chiudendo.", 503);
     const { model, backend } = prepared;
@@ -150,6 +154,7 @@ export class Engine {
     try {
       const warning = await this.deps.checkMemory(prepared);
       const port = await freePort();
+      if (abort.signal.aborted) throw new UserError("Caricamento annullato.", 503);
       const launch = prepared.launch(port);
       this.log(`$ ${[launch.command, ...launch.args].join(" ")}`);
       const p = proc = new EngineProcess(launch, port, this.deps.pidFile, (l) => this.log(l));
@@ -166,13 +171,14 @@ export class Engine {
         if (Date.now() > deadline) throw new UserError(`${model.name} non è pronto dopo troppo tempo.`, 504);
         await sleep(150);
       }
-      const profile = tracker.finish(Date.now());
-      if (profile) this.deps.saveLoad?.(model, profile);
+      this.deps.saveLoad?.(model, tracker.finish(Date.now()));
       this.set({ status: "ready", progress: null, load: null, warning });
       this.lastUsed = Date.now();
     } catch (e) {
+      const r = this.running;
       this.running = null;
-      await proc?.stop(this.deps.graceMs);
+      try { await proc?.stop(this.deps.graceMs); }
+      catch (stuck) { this.running = r; this.set({ status: "error", model: model.id, progress: null, load: null, error: (stuck as Error).message }); throw stuck; }
       this.set({ status: abort.signal.aborted ? "idle" : "error", model: abort.signal.aborted ? null : model.id, progress: null, load: null, error: abort.signal.aborted ? null : (e as Error).message });
       throw e;
     } finally { clearInterval(tick); watch.abort(); this.abortLoad = null; }
@@ -188,17 +194,22 @@ export class Engine {
     r.dead.abort(new Error("Il motore si è chiuso."));
     if (this.running !== r || this.state.status !== "ready") return;
     this.running = null;
-    void r.process.stop(0); // children the engine may have left
+    // Children the engine may have left: they still hold memory, so the next load waits for them.
+    const cleanup = this.stopping = r.process.stop(0).catch((e) => this.log(`[quarry] ${e.message}`)).finally(() => { if (this.stopping === cleanup) this.stopping = null; });
     this.set({ status: "error", error: `${r.prepared.backend.name} si è chiuso durante l'uso: ${r.process.exitText}.${this.lastError()}` });
     void this.pump();
   }
 
   private async stopRunning(): Promise<void> {
+    while (this.stopping) await this.stopping.catch(() => {});
     const r = this.running;
     if (!r) return;
     this.set({ status: "stopping" });
     this.running = null;
-    await r.process.stop(this.deps.graceMs);
+    const stop = this.stopping = r.process.stop(this.deps.graceMs);
+    try { await stop; }
+    catch (e) { this.running = r; this.set({ status: "error", error: (e as Error).message }); throw e; } // still there: the next attempt tries again
+    finally { if (this.stopping === stop) this.stopping = null; }
   }
 
   /** Free the memory. With requests running it refuses, unless forced. */
@@ -220,7 +231,7 @@ export class Engine {
     this.abortLoad?.abort();
     for (const t of [...this.queue]) this.settle(t, () => t.reject(new UserError("Quarry si sta chiudendo.", 503)));
     while (this.abortLoad) await sleep(20);
-    await this.stopRunning();
+    await this.stopRunning().catch(() => {});
     this.set({ status: "idle", model: null, backend: null });
   }
 
@@ -228,7 +239,8 @@ export class Engine {
     const r = this.running;
     if (!r || this.state.status !== "ready" || !r.prepared.backend.readMetrics) return;
     const m = await r.prepared.backend.readMetrics(r.baseUrl).catch(() => null);
-    if (m && this.running === r) this.metrics = { ...NO_METRICS, ...m };
+    // What the last reply did stays true; what the engine is doing now is unknown if it does not say.
+    if (this.running === r) this.metrics = m ? { ...NO_METRICS, ...m } : { ...this.metrics, live: null };
   }
 
   /** Metrics found in a reply, for engines without a metrics endpoint. */

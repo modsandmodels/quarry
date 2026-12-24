@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { timingsToMetrics } from "./backends/shared.ts";
 import { removeFromOpencode } from "./opencode.ts";
+import { isOwnUser } from "./peer.ts";
 import type { Quarry } from "./quarry.ts";
 import type { Lease } from "./engine.ts";
 import { contextOf, UserError } from "./types.ts";
@@ -15,6 +16,9 @@ const LOCAL = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 /** Refuse other websites (Origin) and DNS rebinding (Host): this API starts programs. */
 export function isLocal(h: http.IncomingHttpHeaders): boolean {
+  // Browsers leave Origin out of plain cross-site GETs, but say where those come from.
+  const site = h["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin" && site !== "none") return false;
   let host: string;
   try { host = new URL(`http://${h.host}`).hostname; } catch { return false; }
   return LOCAL.has(host) && (h.origin === undefined || h.origin === `http://${h.host}`);
@@ -51,14 +55,15 @@ async function readObject(req: IncomingMessage): Promise<any> {
 
 /** The last complete "timings" object in the tail of a reply. */
 export function findTimings(tail: string): unknown {
-  const at = tail.lastIndexOf('"timings":{');
-  const end = at < 0 ? -1 : tail.indexOf("}", at);
-  if (end < 0) return null;
-  try { return JSON.parse(tail.slice(at + 10, end + 1)); } catch { return null; }
+  const from = [...tail.matchAll(/"timings"\s*:\s*(?=\{)/g)].at(-1);
+  if (!from) return null;
+  const at = from.index + from[0].length;
+  for (let end = tail.indexOf("}", at); end >= 0; end = tail.indexOf("}", end + 1))
+    try { return JSON.parse(tail.slice(at, end + 1)); } catch { /* a nested object ended here */ }
+  return null;
 }
 
 export function snapshot(q: Quarry) {
-  q.lastAsked = Date.now();
   const c = q.store.config;
   return {
     engine: q.engine.state, metrics: q.engine.metrics, system: q.system,
@@ -73,7 +78,6 @@ export function snapshot(q: Quarry) {
 
 /** What the OpenCode plugin and other small clients need. Stable: see docs/api.md. */
 export function status(q: Quarry) {
-  q.lastAsked = Date.now();
   const s = q.engine.state, m = q.models.find((x) => x.id === s.model), b = s.backend ? q.backend(s.backend) : undefined;
   return {
     version: 1, status: s.status, progress: s.progress, load: s.load, error: s.error, warning: s.warning, inFlight: s.inFlight, waiting: s.waiting,
@@ -87,6 +91,7 @@ async function infer(q: Quarry, req: IncomingMessage, res: ServerResponse, url: 
   const raw = await readBody(req);
   let body: any;
   try { body = JSON.parse(raw.toString("utf8")); } catch { throw new UserError("JSON non valido."); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new UserError("Atteso un oggetto JSON.");
   const kind = IMAGE_PATHS.has(url.pathname) ? "image" : "text";
   const id = typeof body?.model === "string" && body.model ? body.model : q.engine.state.model;
   if (!id) throw new UserError("Indica un modello nel campo \"model\".");
@@ -118,18 +123,25 @@ async function infer(q: Quarry, req: IncomingMessage, res: ServerResponse, url: 
     for (const h of ["anthropic-version", "anthropic-beta", "x-session-id"]) if (typeof req.headers[h] === "string") headers[h] = req.headers[h] as string;
     let payload: string | Buffer = raw;
     if (kind === "image") payload = imageBody(body, lease);
-    await forward(lease, url, headers, payload, res, gone.signal, (tail) => {
+    // Engines with their own metrics, and images, have no timings in the reply worth keeping a copy for.
+    const onTail = lease.backend.readMetrics || kind === "image" ? null : (tail: string) => {
       const t = findTimings(tail);
-      if (t) q.engine.reportMetrics(lease, timingsToMetrics(t));
-    }, failStream);
+      q.engine.reportMetrics(lease, t ? timingsToMetrics(t) : {}); // never the figures of an earlier reply
+    };
+    await forward(lease, url, headers, payload, res, gone.signal, onTail, failStream);
   } finally { lease.release(); }
 }
 
-function imageBody(body: any, lease: Lease): string {
+export function imageBody(body: any, lease: Lease): string {
   const o = lease.model.options;
   const extra: any = { sample_params: { sample_steps: Number(body.steps ?? o.steps), guidance: { txt_cfg: Number(body.cfg ?? o.cfg) } }, seed: Number.isInteger(body.seed) ? body.seed : -1 };
   if (body.negative_prompt) extra.negative_prompt = String(body.negative_prompt);
-  if (o.lora) extra.lora = [{ path: String(o.lora), multiplier: 1 }];
+  // This route takes the name as a file path: only the engine's own API looks it up in --lora-model-dir.
+  if (o.lora) {
+    const dir = path.resolve(String(o.loraDir)), file = path.resolve(dir, String(o.lora));
+    if (!o.loraDir || !file.startsWith(dir + path.sep)) throw new UserError("La LoRA attiva deve essere un file dentro la cartella LoRA. Controlla le opzioni del modello.");
+    extra.lora = [{ path: file, multiplier: 1 }];
+  }
   return JSON.stringify({
     prompt: `${String(body.prompt ?? "")}<sd_cpp_extra_args>${JSON.stringify(extra)}</sd_cpp_extra_args>`,
     n: body.n ?? 1, size: body.size ?? "1024x1024", output_format: "png",
@@ -137,9 +149,14 @@ function imageBody(body: any, lease: Lease): string {
 }
 
 function forward(lease: Lease, url: URL, headers: Record<string, string>, body: string | Buffer, res: ServerResponse, gone: AbortSignal,
-  onTail: (tail: string) => void, failStream: (m: string, code: number) => void): Promise<void> {
+  onTail: ((tail: string) => void) | null, failStream: (m: string, code: number) => void): Promise<void> {
   return new Promise((resolve, reject) => {
+    // An engine that dies reports it more than once ("aborted", then "error"): only the first ending counts.
+    let settled = false;
+    const finish = () => { settled = true; resolve(); };
     const fail = (why: string) => {
+      if (settled) return;
+      settled = true;
       if (gone.aborted) return resolve();
       const message = `${lease.backend.name} ha interrotto la risposta: ${why}`;
       if (!res.headersSent) return reject(new UserError(message, 502));
@@ -149,10 +166,12 @@ function forward(lease: Lease, url: URL, headers: Record<string, string>, body: 
     const early = res.headersSent;
     const up = http.request(lease.baseUrl + url.pathname + url.search, { method: "POST", headers: { ...headers, "content-length": Buffer.byteLength(body) }, agent: false }, (r) => {
       let tail = "";
+      r.on("error", (e) => fail(e.message));
+      r.on("aborted", () => fail("connessione chiusa"));
       if (early && r.statusCode !== 200) {
         r.setEncoding("utf8");
         r.on("data", (d) => { tail = (tail + d).slice(0, 4000); });
-        r.on("end", () => { failStream(tail || `HTTP ${r.statusCode}`, r.statusCode ?? 502); resolve(); });
+        r.on("end", () => { if (settled) return; failStream(tail || `HTTP ${r.statusCode}`, r.statusCode ?? 502); finish(); });
         return;
       }
       if (!early) {
@@ -163,15 +182,14 @@ function forward(lease: Lease, url: URL, headers: Record<string, string>, body: 
         res.writeHead(r.statusCode ?? 502);
       }
       r.on("data", (d: Buffer) => {
-        tail = (tail + d.toString("latin1")).slice(-16_384);
+        if (settled) return;
+        if (onTail) tail = (tail + d.toString("latin1")).slice(-16_384);
         if (!res.write(d)) { r.pause(); res.once("drain", () => r.resume()); }
       });
-      r.on("end", () => { res.end(); onTail(tail); resolve(); });
-      r.on("error", (e) => fail(e.message));
-      r.on("aborted", () => fail("connessione chiusa"));
+      r.on("end", () => { if (settled) return; res.end(); if (r.statusCode === 200) onTail?.(tail); finish(); });
     });
     up.on("error", (e) => fail(lease.signal.aborted ? "il motore si è chiuso" : e.message));
-    const stop = () => { up.destroy(); resolve(); };
+    const stop = () => { up.destroy(); finish(); };
     if (gone.aborted) return stop();
     gone.addEventListener("abort", stop, { once: true });
     up.end(body);
@@ -181,26 +199,39 @@ function forward(lease: Lease, url: URL, headers: Record<string, string>, body: 
 export interface ServerOptions { uiDir?: string; waitNoticeMs?: number }
 
 export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOptions = {}): http.Server {
-  const streams = new Set<ServerResponse>();
+  /** Live clients, and whether each has yet to take in what it was sent. */
+  const streams = new Map<ServerResponse, { full: boolean; missed: boolean }>();
+  const event = () => `data: ${JSON.stringify(snapshot(q))}\n\n`;
+  const push = (res: ServerResponse, text: string) => {
+    const s = streams.get(res);
+    if (!s) return;
+    if (s.full) { s.missed = true; return; } // a stuck client gets one newest state later, not a growing pile
+    if (res.write(text)) return;
+    s.full = true;
+    res.once("drain", () => { s.full = false; if (s.missed) { s.missed = false; push(res, event()); } });
+  };
   let due = false;
   q.onChange(() => {
     if (due || !streams.size) return;
     due = true;
-    setTimeout(() => { due = false; const d = `data: ${JSON.stringify(snapshot(q))}\n\n`; for (const s of streams) s.write(d); }, 100);
+    setTimeout(() => { due = false; const text = event(); for (const s of streams.keys()) push(s, text); }, 100);
   });
 
   const api = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<unknown> => {
     const route = `${req.method} ${url.pathname}`;
     const id = /^\/api\/models\/([^/]+)$/.exec(url.pathname)?.[1];
     if (req.method !== "GET" && !/^application\/json\b/.test(req.headers["content-type"] ?? "")) throw new UserError("Serve Content-Type: application/json.", 415);
-    if (route === "GET /api/status") return status(q);
-    if (route === "GET /api/state") return snapshot(q);
+    if (route === "GET /api/status") { await q.fresh(); return status(q); }
+    if (route === "GET /api/state") { await q.fresh(); return snapshot(q); }
     if (route === "GET /api/logs") return { lines: q.engine.logs };
     if (route === "GET /api/events") {
+      await q.fresh();
+      if (res.destroyed) return undefined;
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
-      res.write(`data: ${JSON.stringify(snapshot(q))}\n\n`);
-      streams.add(res);
-      res.once("close", () => streams.delete(res));
+      streams.set(res, { full: false, missed: false });
+      push(res, event());
+      q.watchers++;
+      res.once("close", () => { streams.delete(res); q.watchers--; });
       return undefined;
     }
     if (req.method === "GET") throw new UserError("Percorso inesistente.", 404);
@@ -217,13 +248,15 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
       if (b.autostart !== undefined) {
         if (typeof b.autostart !== "boolean") throw new UserError("L'opzione di avvio non è valida.");
         if (!q.autostart) throw new UserError("L'avvio automatico è disponibile solo nell'app installata.", 409);
-        await q.autostart.set(b.autostart);
       }
+      const before = q.store.config;
       const wasSynced = q.store.config.syncOpencode;
       await q.store.update((c) => {
         for (const k of ["port", "modelDirs", "idleMinutes", "syncOpencode"] as const) if (b[k] !== undefined) (c as any)[k] = b[k];
         for (const [k, v] of Object.entries(b.backends ?? {})) c.backends[k] = typeof v === "string" && v ? { path: v } : {};
       });
+      // Last, and undone with the rest: a refused request changes nothing.
+      if (b.autostart !== undefined) try { await q.autostart!.set(b.autostart); } catch (e) { await q.store.update((c) => { Object.assign(c, before); }); throw e; }
       if (wasSynced && !q.store.config.syncOpencode) await removeFromOpencode();
       await q.refresh();
       if (b.syncOpencode === true) {
@@ -237,6 +270,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
 
   const server = http.createServer(async (req, res) => {
     try {
+      if (!(await isOwnUser(req.socket))) return send(res, 403, apiError("Richiesta rifiutata: arriva da un altro utente del computer.", 403));
       if (!isLocal(req.headers)) return send(res, 403, apiError("Richiesta rifiutata: origine non locale.", 403));
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) await q.ready;
@@ -247,7 +281,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
       }
       if (req.method === "POST" && (TEXT_PATHS.has(url.pathname) || IMAGE_PATHS.has(url.pathname))) return await infer(q, req, res, url, waitNoticeMs);
       if (req.method === "GET" && url.pathname === "/v1/models")
-        return send(res, 200, { object: "list", data: q.models.filter((m) => !m.problem).map((m) => ({
+        return send(res, 200, { object: "list", data: q.usable().map((m) => ({
           id: m.id, object: "model", created: 0, owned_by: m.backend, name: m.name,
           context_length: contextOf(m),
           status: { value: q.engine.state.model === m.id && q.engine.state.status === "ready" ? "loaded" : "unloaded" },

@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import type { Launch } from "./types.ts";
+import { type Launch, UserError } from "./types.ts";
 import { isWindows, run, sleep, writeAtomic } from "./util.ts";
 
 const CUDA_DIRS = ["/opt/cuda/bin", "/usr/local/cuda/bin"];
@@ -14,7 +14,7 @@ function pathWithCuda(): string {
 
 const alive = (pid: number, signal: NodeJS.Signals | 0 = 0) => { try { process.kill(pid, signal); return true; } catch { return false; } };
 
-async function killTree(pid: number, graceMs: number, gone: () => boolean): Promise<void> {
+async function killTree(pid: number, graceMs: number, gone: () => boolean): Promise<boolean> {
   if (isWindows) {
     // Windows has no SIGTERM for console programs without a shared console: end the tree.
     await run("taskkill", ["/PID", String(pid), "/T", "/F"], 10_000);
@@ -25,8 +25,12 @@ async function killTree(pid: number, graceMs: number, gone: () => boolean): Prom
     for (const end = Date.now() + 2000; alive(-pid) && Date.now() < end;) await sleep(50);
     if (alive(-pid)) alive(-pid, "SIGKILL");
   }
-  for (const end = Date.now() + 5000; !gone() && Date.now() < end;) await sleep(50);
+  const done = () => gone() && (isWindows || !alive(-pid));
+  for (const end = Date.now() + 5000; !done() && Date.now() < end;) await sleep(50);
+  return done();
 }
+
+const readRecord = (file: string) => fs.readFile(file, "utf8").then(JSON.parse).catch(() => null);
 
 /** One engine process and everything it starts. */
 export class EngineProcess {
@@ -34,6 +38,7 @@ export class EngineProcess {
   readonly exited: Promise<void>;
   exitText: string | null = null;
   private readonly pidFile: string;
+  private recorded: Promise<void> = Promise.resolve();
 
   constructor(launch: Launch, port: number, pidFile: string, onLog: (line: string) => void) {
     this.pidFile = pidFile;
@@ -56,29 +61,32 @@ export class EngineProcess {
       this.child.once("error", (e) => done(`avvio non riuscito: ${e.message}`));
       this.child.once("exit", (code, sig) => done(sig ? `terminato dal segnale ${sig}` : `terminato con codice ${code}`));
     });
-    if (this.pid) void writeAtomic(pidFile, JSON.stringify({ pid: this.pid, port, command: launch.command })).catch(() => {});
+    if (this.pid) this.recorded = writeAtomic(pidFile, JSON.stringify({ pid: this.pid, port, command: launch.command })).catch(() => {});
   }
 
   get pid(): number | undefined { return this.child.pid; }
 
   async stop(graceMs = 15_000): Promise<void> {
-    if (this.pid) await killTree(this.pid, graceMs, () => this.exitText !== null);
-    await fs.rm(this.pidFile, { force: true });
+    if (!this.pid) return;
+    // The record stays if the engine does: the next start tries again.
+    if (!(await killTree(this.pid, graceMs, () => this.exitText !== null))) throw new UserError(`Il motore (processo ${this.pid}) non si chiude: la sua memoria è ancora occupata. Riprova.`, 500);
+    await this.recorded;
+    if ((await readRecord(this.pidFile))?.pid === this.pid) await fs.rm(this.pidFile, { force: true });
   }
 }
 
 /** End an engine left behind when Quarry itself was killed. Only a process that still matches our record is touched. */
 export async function reapOrphan(pidFile: string): Promise<boolean> {
-  const rec = await fs.readFile(pidFile, "utf8").then(JSON.parse).catch(() => null);
-  await fs.rm(pidFile, { force: true });
-  if (!Number.isInteger(rec?.pid) || rec.pid <= 1 || !alive(rec.pid)) return false;
+  const rec = await readRecord(pidFile), forget = () => fs.rm(pidFile, { force: true });
+  if (!Number.isInteger(rec?.pid) || rec.pid <= 1 || !alive(rec.pid)) { await forget(); return false; }
   const cmd = process.platform === "linux"
     ? (await fs.readFile(`/proc/${rec.pid}/cmdline`, "utf8").catch(() => "")).replaceAll("\0", " ")
     : isWindows
       ? await run("powershell", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${rec.pid}').CommandLine`], 8000) ?? ""
       : await run("ps", ["-p", String(rec.pid), "-o", "command="]) ?? "";
   // The port is random per launch, so pid and port together identify our engine.
-  if (!cmd.split(/\s+/).includes(String(rec.port))) return false;
-  await killTree(rec.pid, 5000, () => !alive(rec.pid));
-  return true;
+  if (!Number.isInteger(rec.port) || !new RegExp(`(^|\\D)${rec.port}(\\D|$)`).test(cmd)) { await forget(); return false; }
+  const ended = await killTree(rec.pid, 5000, () => !alive(rec.pid));
+  if (ended) await forget();
+  return ended;
 }

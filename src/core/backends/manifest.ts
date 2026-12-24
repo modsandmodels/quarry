@@ -32,7 +32,7 @@ export function fromManifest(m: any, file: string): Backend {
       return { command: binary, args: [...args, ...splitArgs(String(o.extraArgs))], env: m.env };
     },
     health: typeof m.health === "string"
-      ? async (base) => ({ ready: await fetch(base + m.health, { signal: AbortSignal.timeout(1500) }).then((r) => r.ok, () => false) })
+      ? async (base) => ({ ready: await fetch(base + m.health, { signal: AbortSignal.timeout(1500) }).then((r) => r.status === 200, () => false) })
       : tiered ? tieredHealth : healthStatus,
     readMetrics: tiered ? tieredMetrics : undefined,
   };

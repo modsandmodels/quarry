@@ -42,7 +42,7 @@ export class LoadTracker {
 
   sample(now: number, progress: number | null | undefined, loadedGiB?: number | null) {
     if (loadedGiB != null) this.loadedGiB = loadedGiB;
-    if (progress == null || !Number.isFinite(progress) || this.finishAt !== null) return;
+    if (progress == null || !Number.isFinite(progress)) return;
     const p = Math.min(1, Math.max(this.progress ?? 0, progress)); // a bar never goes back
     this.progress = p;
     if (p <= 0) return;
@@ -51,7 +51,7 @@ export class LoadTracker {
       this.weightsAt = now;
       this.samples.push({ t: now, p });
     } else if (p > this.samples.at(-1)!.p) this.samples.push({ t: now, p });
-    if (p >= 0.99) { this.finishAt = now; this.progress = 1; }
+    if (p >= 0.99) this.finishAt ??= now; // some engines stop at 99% until they are ready
   }
 
   private weightsLeft(now: number): number | null {
@@ -74,16 +74,17 @@ export class LoadTracker {
     const past = this.past;
     let eta: number | null;
     if (phase === "starting") eta = past ? past.startMs + past.weightsMs + past.finishMs - (now - this.began) : null;
+    else if (past && !past.weightsMs) eta = past.startMs - (now - this.began); // only the total is known
     else if (phase === "weights") { eta = this.weightsLeft(now); if (eta !== null) eta += past?.finishMs ?? 0; }
     else eta = past ? past.finishMs - (now - this.finishAt!) : null;
     return { phase, progress: this.progress, loadedGiB: this.loadedGiB, elapsedMs: now - this.began, etaMs: eta !== null && eta > 0 ? Math.round(eta) : null };
   }
 
-  /** The record of a finished load, or null when the engine reported too little to be useful. */
-  finish(now: number): LoadProfile | null {
-    if (this.weightsAt === null || this.samples.length < 5) return null;
-    const end = this.finishAt ?? now, weightsMs = end - this.weightsAt;
-    if (weightsMs <= 0) return null;
+  /** The record of a finished load. An engine that says little about its progress still took a known time. */
+  finish(now: number): LoadProfile {
+    const end = this.finishAt ?? now, weightsMs = end - (this.weightsAt ?? end);
+    if (this.weightsAt === null || this.samples.length < 5 || weightsMs <= 0)
+      return { startMs: now - this.began, weightsMs: 0, finishMs: 0, curve: Array.from({ length: STEPS + 1 }, (_, i) => i / STEPS) };
     const points = [{ t: this.weightsAt, p: 0 }, ...this.samples, { t: end, p: 1 }];
     const curve = Array.from({ length: STEPS + 1 }, (_, i) => {
       const p = i / STEPS, k = Math.max(1, points.findIndex((s) => s.p >= p)), a = points[k - 1]!, b = points[k]!;

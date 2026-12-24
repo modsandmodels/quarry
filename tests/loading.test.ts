@@ -51,7 +51,11 @@ test("stima: nessun numero senza dati, niente percentuali che tornano indietro",
   assert.ok(t.snapshot(20_000).etaMs === null || t.snapshot(20_000).etaMs! > before, "uno stallo allunga la stima");
   t.sample(21_000, 1);
   assert.deepEqual([t.snapshot(21_500).phase, t.snapshot(21_500).etaMs], ["finishing", null]);
-  assert.equal(new LoadTracker(0).finish(1000), null);
+  const c = new LoadTracker(0); c.sample(1, 0.99); c.sample(2, 0.995);
+  assert.deepEqual([c.snapshot(3).phase, c.snapshot(3).progress], ["finishing", 0.995], "la percentuale resta quella del motore");
+  // An engine that never reports progress: no percentage, but next time the total is known.
+  const quiet = new LoadTracker(0, new LoadTracker(0).finish(30_000)).snapshot(10_000);
+  assert.deepEqual([quiet.progress, quiet.etaMs], [null, 20_000]);
   assert.equal(isProfile({ startMs: 1, weightsMs: 1, finishMs: 1, curve: [1] }), false);
 });
 

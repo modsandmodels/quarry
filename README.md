@@ -29,7 +29,7 @@ Closing the window leaves Quarry in the tray, so other programs keep working. Qu
 
 - One model is loaded at a time. Requests for another model wait for the running ones, then swap.
 - Quarry checks the file, the engine and the settings before it unloads the current model, and free memory before it loads the next.
-- The server listens on `127.0.0.1` only and refuses requests from websites.
+- The server listens on `127.0.0.1` only and refuses requests from websites. On Linux it also refuses other users of the same computer. Windows gives no simple way to tell them apart: there, do not run Quarry on a computer you share while others are signed in.
 - Settings are in `~/.config/quarry` (Linux) or `%APPDATA%\Quarry` (Windows).
 
 ## Develop

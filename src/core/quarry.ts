@@ -5,16 +5,17 @@ import { loadManifests } from "./backends/manifest.ts";
 import { Engine, type Prepared } from "./engine.ts";
 import type { Autostart } from "./autostart.ts";
 import { isProfile } from "./loading.ts";
-import { findModelFiles, findProjector, inspect } from "./modelfile.ts";
+import { findModelFiles, findProjector, inspect, keepKnown } from "./modelfile.ts";
 import { syncOpencode } from "./opencode.ts";
 import { reapOrphan } from "./process.ts";
 import { type SavedModel, Store } from "./store.ts";
 import { readSystem, type SystemInfo } from "./system.ts";
 import type { Backend, Detection, Model, Options } from "./types.ts";
 import { contextOf, UserError } from "./types.ts";
-import { writeAtomic } from "./util.ts";
+import { eachLimited, writeAtomic } from "./util.ts";
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "modello";
+const POLL_MS = 1500;
 /** Another file or engine under the same name is another load. */
 const loadKey = (m: Model) => `${m.id}|${m.backend}|${m.sizeBytes}`;
 /** Diffusion networks ship as GGUF too, but are not language models. */
@@ -32,7 +33,7 @@ export class Quarry {
   opencodeError: string | null = null;
   private listeners = new Set<() => void>();
   private timer: NodeJS.Timeout | undefined;
-  private polling = false;
+  private reading: Promise<void> | null = null;
   /** How long each model took last time, for the estimates. */
   private loads: Record<string, unknown> = {};
   private readonly loadsFile: string;
@@ -44,16 +45,24 @@ export class Quarry {
   /** Null where Quarry cannot start with the computer, as when run from the command line. */
   autostart: Autostart | null = null;
   autostartOn: boolean | null = null;
-  /** When a client last asked for the state. */
-  lastAsked = 0;
-  private lastPoll = 0;
+  /** Clients following the state live. With none, nothing is measured until somebody asks. */
+  watchers = 0;
+  private lastReading = 0;
+  /** A reading describes the engine as it was at this count; any later change makes it old. */
+  private engineChanges = 0;
+  private readAt = -1;
+  private scanning: Promise<void> = Promise.resolve();
+  /** Names given to scanned files. Kept while Quarry runs: a name in use never passes to another file. */
+  private readonly names = new Map<string, string>();
+  /** The port in use, which a new setting changes only at the next start. */
+  port: number | null = null;
 
   constructor(home: string, engineOptions: { loadTimeoutMs?: number; graceMs?: number } = {}) {
     this.home = home;
     this.store = new Store(home);
     this.loadsFile = path.join(home, "loads.json");
     this.engine = new Engine({
-      ...engineOptions, pidFile: path.join(home, "engine.json"), onChange: () => this.changed(),
+      ...engineOptions, pidFile: path.join(home, "engine.json"), onChange: () => { this.engineChanges++; this.changed(); },
       lastLoad: (m) => { const p = this.loads[loadKey(m)]; return isProfile(p) ? p : undefined; },
       saveLoad: (m, p) => { this.loads[loadKey(m)] = p; void writeAtomic(this.loadsFile, JSON.stringify(this.loads)).catch(() => {}); },
       prepare: (id) => this.prepare(id), checkMemory: (p) => this.checkMemory(p),
@@ -70,35 +79,54 @@ export class Quarry {
       if (loads && typeof loads === "object" && !Array.isArray(loads)) this.loads = loads;
       if (await reapOrphan(path.join(this.home, "engine.json"))) this.notices.push("Chiuso un motore rimasto acceso dalla sessione precedente.");
       await this.refresh();
-      await this.poll();
     } finally { this.markReady(); }
-    this.timer = setInterval(() => void this.poll(), 1500);
+    this.timer = setInterval(() => void this.tick(), POLL_MS);
   }
 
   async close(): Promise<void> { clearInterval(this.timer); await this.engine.close(); }
 
-  private async poll(): Promise<void> {
-    if (this.polling) return;
-    // With no model and nobody looking there is nothing to measure: let the GPU sleep.
-    const now = Date.now(), watched = this.listeners.size > 0 || now - this.lastAsked < 10_000;
-    if (this.engine.state.status === "idle" && !watched && now - this.lastPoll < 30_000) return;
-    this.lastPoll = now;
-    this.polling = true;
-    try {
-      const [sys] = await Promise.all([readSystem(this.engine.pid), this.engine.refreshMetrics()]);
-      this.system = sys;
-      const idle = this.store.config.idleMinutes, e = this.engine;
-      if (idle && e.state.status === "ready" && !e.state.inFlight && !e.state.waiting && Date.now() - e.lastUsed > idle * 60_000)
-        await e.unload().catch(() => {});
-      this.changed();
-    } catch (e) { this.engine.log(`[quarry] lettura metriche non riuscita: ${(e as Error).message}`); }
-    finally { this.polling = false; }
+  private async tick(): Promise<void> {
+    const idle = this.store.config.idleMinutes, e = this.engine;
+    if (idle && e.state.status === "ready" && !e.state.inFlight && !e.state.waiting && Date.now() - e.lastUsed > idle * 60_000)
+      await e.unload().catch(() => {});
+    if (this.watchers) await this.read();
+  }
+
+  /** Measure the system and the engine now. Callers that overlap share one reading. */
+  private read(): Promise<void> {
+    return this.reading ??= (async () => {
+      const at = this.engineChanges;
+      try {
+        const [sys] = await Promise.all([readSystem(this.engine.pid), this.engine.refreshMetrics()]);
+        this.system = sys;
+        this.lastReading = Date.now();
+        this.readAt = at;
+        this.changed();
+      } catch (e) { this.engine.log(`[quarry] lettura metriche non riuscita: ${(e as Error).message}`); }
+      finally { this.reading = null; }
+    })();
+  }
+
+  /** For an answer about the present: figures at most as old as a live client would see, and never from before the engine's last change. */
+  async fresh(): Promise<void> {
+    if (this.reading) await this.reading;
+    // The engine can change while it is being measured. While one loads it changes all the time: do not chase it.
+    for (let i = 0; i < 3 && (this.readAt !== this.engineChanges || Date.now() - this.lastReading >= POLL_MS); i++) await this.read();
   }
 
   backend(id: string): Backend | undefined { return this.backends.find((b) => b.id === id); }
 
-  /** Rescan folders, backends and user manifests. */
-  async refresh(): Promise<void> {
+  /** Models that would load if asked for. */
+  usable(): Model[] { return this.models.filter((m) => !m.problem && this.detections[m.backend]?.installed); }
+
+  /** Rescan folders, backends and user manifests. One scan at a time, so that an old one cannot undo a newer one. */
+  refresh(): Promise<void> {
+    const next = this.scanning.then(() => this.scan());
+    this.scanning = next.catch(() => {});
+    return next;
+  }
+
+  private async scan(): Promise<void> {
     const c = this.store.config;
     this.autostartOn = await this.autostart?.get().catch(() => false) ?? null;
     const user = await loadManifests(path.join(this.home, "backends"));
@@ -112,16 +140,18 @@ export class Quarry {
     const files = new Set((await Promise.all(c.modelDirs.map((d) => findModelFiles(d)))).flat());
     const saved = new Map(c.models.map((m) => [m.path, m]));
     const entries: SavedModel[] = [...c.models.filter((m) => m.added || files.has(m.path))];
-    const ids = new Set(c.models.map((m) => m.id));
+    const ids = new Set([...c.models.map((m) => m.id), ...this.names.values()]);
     for (const f of files) {
       if (saved.has(f)) continue;
       const base = slug(path.basename(f).replace(/(-00001-of-\d+)?\.\w+$/, "").replace(/^strata-/, ""));
-      let id = base;
-      for (let n = 2; ids.has(id); n++) id = `${base}-${n}`;
+      let id = this.names.get(f) ?? base;
+      if (!this.names.has(f)) for (let n = 2; ids.has(id); n++) id = `${base}-${n}`;
       ids.add(id);
+      this.names.set(f, id);
       entries.push({ id, path: f });
     }
-    const models = await Promise.all(entries.filter((m) => !m.hidden).map((m) => this.describe(m)));
+    const models = await eachLimited(entries.filter((m) => !m.hidden), 8, (m) => this.describe(m));
+    keepKnown(entries.map((m) => m.path));
     this.models = models.filter((m): m is Model => m !== null).sort((a, b) => a.name.localeCompare(b.name));
     this.changed();
     await this.syncOpencode().catch(() => {});
@@ -164,7 +194,9 @@ export class Quarry {
 
   private async checkMemory({ model, backend }: Prepared): Promise<string | null> {
     const { ram, gpus } = await readSystem();
-    const vram = Math.max(0, ...gpus.map((g) => g.totalMiB - g.usedMiB));
+    const room = gpus.map((g) => Math.max(0, g.totalMiB - g.usedMiB));
+    // Refuse only what cannot fit even across all cards; engines that overflow to disk use one.
+    const vram = backend.overflowsToDisk ? Math.max(0, ...room) : room.reduce((a, b) => a + b, 0);
     const need = model.sizeBytes / (1 << 20), free = ram.availableMiB + vram;
     if (need <= free) return null;
     const gib = (n: number) => (n / 1024).toFixed(1).replace(".", ",");
@@ -195,6 +227,7 @@ export class Quarry {
     if (backend && !this.backend(backend)) throw new UserError("Backend sconosciuto.");
     const info = await inspect(p);
     if (info.problem) throw new UserError(info.problem);
+    if (!backend && (/\.safetensors$/i.test(p) || (info.architecture && NOT_LANGUAGE.test(info.architecture)))) backend = this.backends.find((b) => b.kind === "image")?.id;
     if (!backend && !this.backends.some((b) => b.accepts(p))) throw new UserError("Nessun backend legge questo formato.");
     const old = this.store.config.models.find((m) => m.path === p) ?? this.models.find((m) => m.path === p);
     const base = old?.id ?? slug(path.basename(p).replace(/\.\w+$/, ""));
@@ -224,7 +257,7 @@ export class Quarry {
 
   async syncOpencode(): Promise<void> {
     if (!this.store.config.syncOpencode) return;
-    try { await syncOpencode(this.models, this.store.config.port); this.opencodeError = null; }
+    try { await syncOpencode(this.usable(), this.port ?? this.store.config.port); this.opencodeError = null; }
     catch (e) { this.opencodeError = (e as Error).message; this.changed(); throw e; }
   }
 

@@ -12,7 +12,9 @@ export const EXTRA: OptionSpec = { key: "extraArgs", label: "Argomenti extra", t
 export async function findBinary(name: string, configured: string | undefined, subdirs: string[], hint: string, versionArgs?: string[]): Promise<Detection> {
   let found: string | undefined;
   if (configured) {
-    for (const c of [configured, ...subdirs.map((d) => path.join(configured, d, exe(name)))])
+    // A file chosen directly must be this engine: it is about to be run.
+    const direct = path.basename(configured).toLowerCase() === exe(name).toLowerCase() ? [configured] : [];
+    for (const c of [...direct, ...subdirs.map((d) => path.join(configured, d, exe(name)))])
       if (await isExecutable(c)) { found = c; break; }
     if (!found) return { installed: false, hint: `Eseguibile ${exe(name)} non trovato in ${configured}.` };
   } else found = await which(name);

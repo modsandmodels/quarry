@@ -5,12 +5,12 @@ import http from "node:http";
 import { test } from "node:test";
 import { studio, tempHome, until } from "./helpers.ts";
 import { Quarry } from "../src/core/quarry.ts";
-import { createServer, findTimings, listen } from "../src/core/server.ts";
+import { createServer, findTimings, imageBody, listen } from "../src/core/server.ts";
 import { Store } from "../src/core/store.ts";
 import { syncOpencode } from "../src/core/opencode.ts";
 import { fromManifest } from "../src/core/backends/manifest.ts";
 import { builtin } from "../src/core/backends/index.ts";
-import { splitArgs } from "../src/core/util.ts";
+import { sleep, splitArgs } from "../src/core/util.ts";
 
 test("altri siti e host estranei sono rifiutati", async (t) => {
   const s = await studio(t, { a: {} });
@@ -34,7 +34,7 @@ test("metriche: solo quelle del motore, null per le altre", async (t) => {
   const tiered = await studio(t, { a: {} }, { metrics: "tiered" });
   assert.equal((await tiered.call("/api/status")).json.metrics.decodeTps, null);
   await tiered.chat("a");
-  await until(() => tiered.q.engine.metrics.decodeTps !== null);
+  // Asked right after the reply, with a reading from a moment before it: the new figures, not the old ones.
   const m = (await tiered.call("/api/status")).json.metrics;
   assert.deepEqual([m.promptTps, m.decodeTps, m.expertHit, m.expertSsd, m.draftAccepted], [200, 42, 0.6, null, 0.5]);
   const plain = await studio(t, { a: {} }, { metrics: "timings" });
@@ -122,4 +122,25 @@ test("una richiesta durante l'avvio aspetta l'elenco dei modelli", async (t) => 
   const early = fetch(`http://127.0.0.1:${await listen(server, 0)}/v1/models`).then((r) => r.json() as any);
   await q.start();
   assert.deepEqual((await early).data.map((m: any) => m.id), ["a"]);
+});
+
+test("misure: nessuna senza osservatori, sempre recenti per chi chiede", async (t) => {
+  const s = await studio(t, { a: {} });
+  const before = s.q.system;
+  await sleep(3400);
+  assert.equal(s.q.system, before, "nessuno guarda: niente da misurare");
+  await fetch(`${s.base}/api/status`);
+  assert.notEqual(s.q.system, before, "chi chiede riceve una lettura nuova");
+  const abort = new AbortController(), stream = await fetch(`${s.base}/api/events`, { signal: abort.signal }), first = s.q.system;
+  assert.equal(stream.status, 200);
+  await until(() => s.q.system !== first, 4000);
+  abort.abort();
+  await until(() => s.q.watchers === 0);
+});
+
+test("immagini: la LoRA arriva al motore con il percorso completo", () => {
+  const dir = path.resolve("loras"), lease = (o: object) => ({ model: { options: { steps: 8, cfg: 1, ...o } } }) as any;
+  const extra = (o: object) => JSON.parse(/<sd_cpp_extra_args>(.*)<\/sd_cpp_extra_args>/.exec(JSON.parse(imageBody({ prompt: "x" }, lease(o))).prompt)![1]!);
+  assert.equal(extra({ loraDir: dir, lora: "a.safetensors" }).lora[0].path, path.join(dir, "a.safetensors"));
+  assert.equal(extra({ loraDir: dir, lora: "" }).lora, undefined);
 });

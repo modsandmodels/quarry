@@ -9,7 +9,10 @@ let state: State | null = null;
 let view = "models";
 let online = false;
 let logs: string[] = [];
-let images: string[] = [];
+/** Finished pictures, newest first. Each is one element for as long as the window is open. */
+let images: HTMLElement[] = [];
+/** What the user has typed in the image form. It outlives a change of tab. */
+const draft: Record<string, string> = {};
 let drawing = false;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -41,11 +44,11 @@ function toast(text: string) {
 async function call(method: string, path: string, body: object = {}): Promise<any> {
   const r = await fetch(path, { method, ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error?.message ?? `HTTP ${r.status}`);
+  if (!r.ok) throw new Error(j.error?.message ?? (typeof j.error === "string" && j.error ? j.error : `Errore ${r.status} dal motore`));
   return j;
 }
 
-const button = (act: string, arg: string, text: string, cls = "", extra = "") => `<button class="${cls}" data-act="${act}" data-arg="${esc(arg)}" data-key="${esc(`${act}:${arg}`)}" ${extra}>${text}</button>`;
+const button = (act: string, arg: string, text: string, cls = "", extra = "") => `<button type="button" class="${cls}" data-act="${act}" data-arg="${esc(arg)}" data-key="${esc(`${act}:${arg}`)}" ${extra}>${text}</button>`;
 const backendOf = (id: string | null) => state!.backends.find((b) => b.id === id);
 
 function stat(label: string, metric: MetricName | null, value: number | null, format: (v: number) => string) {
@@ -54,6 +57,7 @@ function stat(label: string, metric: MetricName | null, value: number | null, fo
   let none = "In attesa";
   if (metric && b && !b.metrics.includes(metric)) none = "Non disponibile";
   else if (expert && model?.moe === false) none = "Non è un MoE";
+  else if (!metric && state!.system.engine) none = "Non disponibile"; // measured, but this system does not say
   return `<div><dt>${label}</dt>${value === null ? `<dd class="none">${none}</dd>` : `<dd>${format(value)}</dd>`}</div>`;
 }
 
@@ -90,7 +94,7 @@ function hero() {
     ${stat(live === null ? "Decode" : "Decode ora", "decodeTps", live ?? x.decodeTps, (v) => `${n(v, v < 20 ? 1 : 0)} <small>tok/s</small>`)}
     ${stat("Expert hit", "expertHit", x.expertHit, (v) => `${n(v * 100, 1)}%`)}
     ${stat("Draft accettati", "draftAccepted", x.draftAccepted, (v) => `${n(v * 100)}%`)}
-    ${stat("Memoria del motore", null, s.system.engine?.ramMiB ?? null, (v) => `${gib(v)} <small>GiB RAM</small>`)}
+    ${stat("Memoria del motore", null, s.system.engine?.ramMiB ?? s.system.engine?.vramMiB ?? null, (v) => `${gib(v)} <small>GiB ${s.system.engine?.ramMiB == null ? "VRAM" : "RAM"}</small>`)}
   </dl>`);
 }
 
@@ -132,8 +136,32 @@ function imagesView() {
   const list = state!.models.filter((m) => m.kind === "image");
   put("view", `<h2>Immagini</h2><form id="draw"><div class="form"><label>Modello<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>
   <label>Formato<select name="size"><option>1024x1024</option><option>1344x768</option><option>768x1344</option></select></label><label class="wide">Descrizione<textarea name="prompt" rows="4" required></textarea></label></div>
-  <button class="primary" data-key="draw" ${drawing ? "disabled" : ""}>${drawing ? "Generazione in corso" : "Genera"}</button> ${button("edit", list[0]?.id ?? "", "Opzioni", "quiet")}</form><p class="dim small">Il modello di testo viene scaricato e torna al messaggio successivo.</p>
-  <div class="gallery">${images.map((b, i) => `<a href="${b}" download="quarry-${i + 1}.png"><img src="${b}" alt="Immagine generata ${i + 1}"></a>`).join("")}</div>`);
+  <button class="primary" id="drawButton" data-key="draw">Genera</button> ${button("editImage", "", "Opzioni", "quiet")}</form><p class="dim small">Il modello di testo viene scaricato e torna al messaggio successivo.</p>
+  <div class="gallery" id="gallery"></div>`);
+  // The form stays as it is while a picture is made: only these parts change.
+  const form = document.getElementById("draw") as HTMLFormElement | null, go = document.getElementById("drawButton") as HTMLButtonElement | null, gallery = document.getElementById("gallery");
+  if (!form || !go || !gallery) return;
+  if (!form.dataset.filled) {
+    form.dataset.filled = "yes";
+    for (const el of form.querySelectorAll<HTMLSelectElement | HTMLTextAreaElement>("[name]")) {
+      if (draft[el.name] !== undefined) el.value = draft[el.name]!;
+      if (el instanceof HTMLSelectElement && el.selectedIndex < 0) el.selectedIndex = 0; // that model is gone
+      el.oninput = () => { draft[el.name] = el.value; };
+    }
+  }
+  go.disabled = drawing;
+  go.textContent = drawing ? "Generazione in corso" : "Genera";
+  if (gallery.childElementCount !== images.length) gallery.replaceChildren(...images);
+}
+
+let made = 0;
+async function picture(base64: string): Promise<HTMLElement> {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), a = document.createElement("a"), img = document.createElement("img");
+  a.href = img.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+  a.download = `quarry-${++made}.png`;
+  img.alt = `Immagine generata ${made}`;
+  a.append(img);
+  return a;
 }
 
 const VIEWS: Record<string, [string, () => void]> = { models: ["Modelli", models], images: ["Immagini", imagesView], activity: ["Attività", activity], backends: ["Backend", backends], settings: ["Impostazioni", settings] };
@@ -197,11 +225,11 @@ function edit(id: string) {
   if (!m) return;
   const d = $<HTMLDialogElement>("dialog"), b = backendOf(m.backend);
   const options = b?.options ?? [], basic = options.filter((o) => o.basic);
-  const choices = state!.backends.filter((x) => x.kind === m.kind);
+  const choices = state!.backends;
   d.onclose = null;
   d.innerHTML = `<form><h1>${esc(m.name)}</h1><p class="dim small" style="overflow-wrap:anywhere">${esc(m.path)}</p>${basic.length ? `<div class="form">${basic.map((o) => field(o, m)).join("")}</div>` : ""}
   <details><summary>Avanzate</summary><div class="form"><label>Nome<input name=":name" value="${esc(m.name)}" required></label><label>Backend<select name=":backend">${choices.map((c) => `<option value="${esc(c.id)}" ${c.id === m.backend ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>${options.filter((o) => !o.basic).map((o) => field(o, m)).join("")}</div></details>
-  <p class="bad" id="formError" role="alert"></p><div class="row"><button class="primary">Salva</button><button type="button" data-act="close">Annulla</button><span class="grow"></span>${button("remove", m.id, "Togli dall'elenco", "quiet", 'type="button"')}</div><p class="dim small" style="margin-top:12px">Le modifiche valgono dal prossimo caricamento. Il file del modello non viene toccato.</p></form>`;
+  <p class="bad" id="formError" role="alert"></p><div class="row"><button class="primary">Salva</button><button type="button" data-act="close">Annulla</button><span class="grow"></span>${button("remove", m.id, "Togli dall'elenco", "quiet")}</div><p class="dim small" style="margin-top:12px">Le modifiche valgono dal prossimo caricamento. Il file del modello non viene toccato.</p></form>`;
   const form = d.querySelector("form")!;
   // The browser cannot point at a wrong value inside a closed section.
   form.addEventListener("invalid", () => { form.querySelector("details")!.open = true; }, true);
@@ -226,9 +254,15 @@ const ACTIONS: Record<string, (arg: string) => unknown> = {
     await call("POST", "/api/unload", { force: busy });
   },
   refresh: async () => apply(await call("POST", "/api/refresh")),
-  edit, close: () => $<HTMLDialogElement>("dialog").close(),
+  edit, editImage: () => edit(document.querySelector<HTMLSelectElement>("#draw [name=model]")!.value),
+  close: () => $<HTMLDialogElement>("dialog").close(),
   remove: async (id) => { await call("DELETE", `/api/models/${encodeURIComponent(id)}`).then(apply); $<HTMLDialogElement>("dialog").close(); },
-  addFile: async () => { const p = await askPath("file", "Aggiungi un modello"); if (p) await call("POST", "/api/models", { path: p }); },
+  addFile: async () => { const p = await askPath("file", "Aggiungi un modello"); if (!p) return;
+    const { id } = await call("POST", "/api/models", { path: p });
+    apply(await call("GET", "/api/state"));
+    // An image model still needs its other files.
+    if (state!.models.find((m) => m.id === id)?.kind === "image") { view = "images"; render(); edit(id); $("dialog").querySelector("details")!.open = true; }
+  },
   addDir: async () => { const p = await askPath("folder", "Aggiungi una cartella"); if (p) apply(await call("PATCH", "/api/settings", { modelDirs: [...new Set([...state!.settings.modelDirs, p])] })); },
   removeDir: async (d) => apply(await call("PATCH", "/api/settings", { modelDirs: state!.settings.modelDirs.filter((x) => x !== d) })),
   locate: async (id) => { const p = await askPath("folder", `Dove si trova ${backendOf(id)?.name}?`); if (p) apply(await call("PATCH", "/api/settings", { backends: { [id]: p } })); },
@@ -249,16 +283,13 @@ document.addEventListener("submit", async (ev) => {
   const form = ev.target as HTMLFormElement;
   if (form.id !== "draw") return;
   ev.preventDefault();
+  if (drawing) return;
   const body = Object.fromEntries(new FormData(form));
   drawing = true;
-  form.querySelector<HTMLButtonElement>("button.primary")!.disabled = true;
-  try { images = [...(await call("POST", "/v1/images/generations", body)).data.map((d: any) => `data:image/png;base64,${d.b64_json}`), ...images]; }
-  catch (e) { toast((e as Error).message); }
-  drawing = false;
-  const keep = body.prompt as string;
   render();
-  const area = document.querySelector<HTMLTextAreaElement>("#draw textarea");
-  if (area) area.value = keep;
+  try { images = [...await Promise.all((await call("POST", "/v1/images/generations", body)).data.map((d: any) => picture(d.b64_json))), ...images]; }
+  catch (e) { toast((e as Error).message); }
+  finally { drawing = false; render(); }
 });
 
 const events = new EventSource("/api/events");

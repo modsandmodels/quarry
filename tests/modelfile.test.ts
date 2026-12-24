@@ -31,7 +31,8 @@ test("GGUF: metadati, file corrotti, troncati e parti mancanti", async (t) => {
 
 test("Basalt: intestazione e dimensione dichiarata", async (t) => {
   const d = await tempHome(t), f = path.join(d, "m.basalt"), head = (n: number) => Buffer.concat([Buffer.from("BASALTMF"), u32(2), u32(1), u64(n)]);
-  await fs.writeFile(f, head(24)); assert.equal((await inspect(f)).problem, undefined);
+  await fs.writeFile(f, head(24)); assert.match((await inspect(f)).problem!, /troncata/);
+  await fs.writeFile(f, Buffer.concat([head(64), Buffer.alloc(40)])); assert.equal((await inspect(f)).problem, undefined);
   const meta = Buffer.from('{"gguf_kv":{"q.context_length":8192,"q.expert_count":4}}'), section = Buffer.alloc(128);
   section.write("meta"); section.writeBigUInt64LE(192n, 64); section.writeBigUInt64LE(BigInt(meta.length), 72);
   await fs.writeFile(f, Buffer.concat([head(192 + meta.length), Buffer.alloc(40), section, meta]));

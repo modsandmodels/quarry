@@ -23,10 +23,18 @@ export async function isExecutable(p: string): Promise<boolean> {
 }
 
 export async function which(name: string): Promise<string | undefined> {
-  const names = isWindows ? [`${name}.exe`, `${name}.cmd`] : [name];
+  const names = [isWindows ? `${name}.exe` : name]; // a .cmd cannot be started without a shell
   for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean))
     for (const n of names) if (await isExecutable(path.join(dir, n))) return path.join(dir, n);
   return undefined;
+}
+
+/** Like Promise.all over a list, with at most `limit` running: open files are a limited resource. */
+export async function eachLimited<T, R>(items: T[], limit: number, f: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (next < items.length) { const i = next++; out[i] = await f(items[i]!); } }));
+  return out;
 }
 
 /** Write beside the target, then rename: a crash never leaves half a file. */
