@@ -58,11 +58,12 @@ export function findTimings(tail: string): unknown {
 }
 
 export function snapshot(q: Quarry) {
+  q.lastAsked = Date.now();
   const c = q.store.config;
   return {
     engine: q.engine.state, metrics: q.engine.metrics, system: q.system,
     models: q.models, notices: q.notices, opencodeError: q.opencodeError,
-    settings: { port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, syncOpencode: c.syncOpencode },
+    settings: { port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, syncOpencode: c.syncOpencode, autostart: q.autostartOn },
     backends: q.backends.map((b) => ({
       id: b.id, name: b.name, description: b.description, homepage: b.homepage, kind: b.kind, locate: b.locate, options: b.options,
       metrics: b.metrics, configuredPath: c.backends[b.id]?.path ?? null, detection: q.detections[b.id] ?? { installed: false },
@@ -72,6 +73,7 @@ export function snapshot(q: Quarry) {
 
 /** What the OpenCode plugin and other small clients need. Stable: see docs/api.md. */
 export function status(q: Quarry) {
+  q.lastAsked = Date.now();
   const s = q.engine.state, m = q.models.find((x) => x.id === s.model), b = s.backend ? q.backend(s.backend) : undefined;
   return {
     version: 1, status: s.status, progress: s.progress, load: s.load, error: s.error, warning: s.warning, inFlight: s.inFlight, waiting: s.waiting,
@@ -212,6 +214,11 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     if (route === "PATCH /api/settings") {
       for (const d of Array.isArray(b.modelDirs) ? b.modelDirs : [])
         if (!q.store.config.modelDirs.includes(d) && !(await q.exists(String(d)))) throw new UserError(`Cartella non trovata: ${d}`);
+      if (b.autostart !== undefined) {
+        if (typeof b.autostart !== "boolean") throw new UserError("L'opzione di avvio non è valida.");
+        if (!q.autostart) throw new UserError("L'avvio automatico è disponibile solo nell'app installata.", 409);
+        await q.autostart.set(b.autostart);
+      }
       const wasSynced = q.store.config.syncOpencode;
       await q.store.update((c) => {
         for (const k of ["port", "modelDirs", "idleMinutes", "syncOpencode"] as const) if (b[k] !== undefined) (c as any)[k] = b[k];

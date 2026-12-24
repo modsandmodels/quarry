@@ -23,6 +23,8 @@ curl http://127.0.0.1:7411/v1/chat/completions -H "Content-Type: application/jso
 
 Closing the window leaves Quarry in the tray, so other programs keep working. Quitting from the tray unloads the model. `quarry --hidden` starts in the tray only.
 
+**Impostazioni** can start Quarry with the computer (in the tray, with no model loaded) and unload a model after some time without requests.
+
 ## Good to know
 
 - One model is loaded at a time. Requests for another model wait for the running ones, then swap.

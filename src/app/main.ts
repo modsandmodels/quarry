@@ -1,5 +1,6 @@
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, session, shell, Tray } from "electron";
+import { xdgAutostart } from "../core/autostart.ts";
 import { Quarry } from "../core/quarry.ts";
 import { createServer, listen } from "../core/server.ts";
 import { configHome } from "../core/util.ts";
@@ -34,6 +35,12 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", show);
   const q = new Quarry(configHome());
+  if (app.isPackaged) {
+    const login = { path: process.execPath, args: ["--hidden"] };
+    q.autostart = process.platform === "win32"
+      ? { get: async () => app.getLoginItemSettings(login).openAtLogin, set: async (on) => app.setLoginItemSettings({ ...login, openAtLogin: on }) }
+      : xdgAutostart(process.env.APPIMAGE ?? process.execPath, app.getPath("appData"));
+  }
   const server = createServer(q, { uiDir: path.join(dist, "ui") });
 
   app.whenReady().then(async () => {

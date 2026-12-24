@@ -3,6 +3,7 @@ import path from "node:path";
 import { builtin } from "./backends/index.ts";
 import { loadManifests } from "./backends/manifest.ts";
 import { Engine, type Prepared } from "./engine.ts";
+import type { Autostart } from "./autostart.ts";
 import { isProfile } from "./loading.ts";
 import { findModelFiles, findProjector, inspect } from "./modelfile.ts";
 import { syncOpencode } from "./opencode.ts";
@@ -40,6 +41,13 @@ export class Quarry {
   /** Settled once the first scan is done. Requests that arrive earlier wait for it. */
   readonly ready = new Promise<void>((r) => { this.markReady = r; });
 
+  /** Null where Quarry cannot start with the computer, as when run from the command line. */
+  autostart: Autostart | null = null;
+  autostartOn: boolean | null = null;
+  /** When a client last asked for the state. */
+  lastAsked = 0;
+  private lastPoll = 0;
+
   constructor(home: string, engineOptions: { loadTimeoutMs?: number; graceMs?: number } = {}) {
     this.home = home;
     this.store = new Store(home);
@@ -71,6 +79,10 @@ export class Quarry {
 
   private async poll(): Promise<void> {
     if (this.polling) return;
+    // With no model and nobody looking there is nothing to measure: let the GPU sleep.
+    const now = Date.now(), watched = this.listeners.size > 0 || now - this.lastAsked < 10_000;
+    if (this.engine.state.status === "idle" && !watched && now - this.lastPoll < 30_000) return;
+    this.lastPoll = now;
     this.polling = true;
     try {
       const [sys] = await Promise.all([readSystem(this.engine.pid), this.engine.refreshMetrics()]);
@@ -88,6 +100,7 @@ export class Quarry {
   /** Rescan folders, backends and user manifests. */
   async refresh(): Promise<void> {
     const c = this.store.config;
+    this.autostartOn = await this.autostart?.get().catch(() => false) ?? null;
     const user = await loadManifests(path.join(this.home, "backends"));
     const taken = new Set(builtin.map((b) => b.id));
     this.backends = [...builtin, ...user.backends.filter((b) => !taken.has(b.id))];
