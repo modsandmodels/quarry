@@ -1,28 +1,26 @@
 import type { snapshot } from "../core/server.ts";
+import { downloads, hub, hubActions, submitSearch } from "./hub.ts";
+import { chooseModels, settings } from "./settings.ts";
+import { draw, imageActions, images, results } from "./images.ts";
 import { contextOf, DEFAULT_CONTEXT, type MetricName, type Model, type OptionSpec } from "../core/types.ts";
 
 type State = ReturnType<typeof snapshot>;
-type Bridge = { pick(kind: "file" | "folder"): Promise<string | null> };
-const bridge = (window as unknown as { quarry?: Bridge }).quarry;
+type Bridge = { pick(kind: "file" | "folder"): Promise<string | null>; reveal(name: string): Promise<void> };
+export const bridge = (window as unknown as { quarry?: Bridge }).quarry;
 
-let state: State | null = null;
+export let state: State | null = null;
 let view = "models";
 let online = false;
 let logs: string[] = [];
-/** Finished pictures, newest first. Each is one element for as long as the window is open. */
-let images: HTMLElement[] = [];
-/** What the user has typed in the image form. It outlives a change of tab. */
-const draft: Record<string, string> = {};
-let drawing = false;
 
-const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const n = (v: number, digits = 0) => v.toLocaleString("it-IT", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-const gib = (mib: number) => n(mib / 1024, 1);
+export const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+export const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+export const n = (v: number, digits = 0) => v.toLocaleString("it-IT", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+export const gib = (mib: number) => n(mib / 1024, 1);
 
 /** Replace a part of the page only when it changed, and never under the user's cursor. */
 const drawn = new Map<string, string>();
-function put(id: string, html: string) {
+export function put(id: string, html: string) {
   const el = $(id);
   if (drawn.get(id) === html) return;
   const active = document.activeElement;
@@ -34,21 +32,21 @@ function put(id: string, html: string) {
 }
 
 let toastTimer = 0;
-function toast(text: string) {
+export function toast(text: string) {
   $("toast").textContent = text;
   $("toast").classList.add("on");
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => $("toast").classList.remove("on"), 7000);
 }
 
-async function call(method: string, path: string, body: object = {}): Promise<any> {
+export async function call(method: string, path: string, body: object = {}): Promise<any> {
   const r = await fetch(path, { method, ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error?.message ?? (typeof j.error === "string" && j.error ? j.error : `Errore ${r.status} dal motore`));
   return j;
 }
 
-const button = (act: string, arg: string, text: string, cls = "", extra = "") => `<button type="button" class="${cls}" data-act="${act}" data-arg="${esc(arg)}" data-key="${esc(`${act}:${arg}`)}" ${extra}>${text}</button>`;
+export const button = (act: string, arg: string, text: string, cls = "", extra = "") => `<button type="button" class="${cls}" data-act="${act}" data-arg="${esc(arg)}" data-key="${esc(`${act}:${arg}`)}" ${extra}>${text}</button>`;
 const backendOf = (id: string | null) => state!.backends.find((b) => b.id === id);
 
 function stat(label: string, metric: MetricName | null, value: number | null, format: (v: number) => string) {
@@ -61,7 +59,7 @@ function stat(label: string, metric: MetricName | null, value: number | null, fo
   return `<div><dt>${label}</dt>${value === null ? `<dd class="none">${none}</dd>` : `<dd>${format(value)}</dd>`}</div>`;
 }
 
-const time = (ms: number) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`; };
+export const time = (ms: number) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`; };
 
 /** The bar is updated in place so that it glides between one second and the next. */
 function loading(name: string, backend?: string) {
@@ -82,7 +80,7 @@ function loading(name: string, backend?: string) {
 function hero() {
   const s = state!, e = s.engine, m = s.models.find((x) => x.id === e.model), b = backendOf(e.backend);
   const name = esc(m?.name ?? e.model);
-  if (e.status === "idle") return put("hero", `<h1>Nessun modello caricato</h1><p class="dim">Caricane uno qui sotto, oppure sceglilo in OpenCode: si carica al primo messaggio.</p>`);
+  if (e.status === "idle") return put("hero", `<h1>Nessun modello caricato</h1><p class="dim">Caricane uno qui sotto, oppure sceglilo nel tuo agente: si carica al primo messaggio.</p>`);
   if (e.status === "loading") return loading(name, b?.name);
   if (e.status === "stopping") return put("hero", `<h1>Scaricamento in corso</h1><p class="dim">Libero la memoria del modello precedente.</p>`);
   if (e.status === "error") return put("hero", `<div class="row"><div class="grow"><h1>${name} non è attivo</h1><p class="bad">${esc(e.error)}</p></div><div class="actions">${button("tab", "activity", "Vedi il log")}${m ? button("load", m.id, "Riprova", "primary") : ""}</div></div>`);
@@ -108,8 +106,8 @@ function modelRow(m: Model) {
 
 function models() {
   const s = state!, text = s.models.filter((m) => m.kind === "text");
-  if (!s.models.length) return put("view", `<div class="empty"><h2>Aggiungi i tuoi modelli</h2><p class="dim">Scegli una cartella: Quarry trova da solo i file .gguf e .basalt, senza spostarli.</p><p style="margin-top:16px">${button("addDir", "", "Scegli una cartella", "primary")} ${button("addFile", "", "Aggiungi un file", "quiet")}</p></div>`);
-  put("view", `<div class="row"><h2 class="grow">Modelli</h2>${button("addFile", "", "Aggiungi un file", "quiet")}${button("refresh", "", "Aggiorna", "quiet")}</div><div class="list">${text.map(modelRow).join("")}</div>`);
+  if (!s.models.length) return put("view", `<div class="empty"><h2>Aggiungi i tuoi modelli</h2><p class="dim">Scegli una cartella: Quarry trova da solo i file .gguf e .basalt, senza spostarli.</p><p style="margin-top:16px">${button("addDir", "", "Scegli una cartella", "primary")} ${button("tab", "hub", "Scarica un modello")} ${button("addFile", "", "Aggiungi un file", "quiet")}</p></div>`);
+  put("view", `${downloads()}<div class="row"><h2 class="grow">Modelli</h2>${button("addFile", "", "Aggiungi un file", "quiet")}${button("refresh", "", "Aggiorna", "quiet")}</div><div class="list">${text.map(modelRow).join("")}</div>`);
 }
 
 function activity() {
@@ -123,48 +121,7 @@ function backends() {
   }).join("")}</div>`);
 }
 
-function settings() {
-  const c = state!.settings;
-  put("view", `<h2>Cartelle dei modelli</h2><div class="list">${c.modelDirs.map((d) => `<div class="row"><div class="grow clip">${esc(d)}</div>${button("removeDir", d, "Rimuovi", "quiet")}</div>`).join("") || `<div class="row dim">Nessuna cartella.</div>`}</div><p style="margin-top:12px">${button("addDir", "", "Aggiungi cartella")}</p>
-  <h2>OpenCode</h2><div class="row"><div class="grow"><label for="sync">Mostra i modelli in OpenCode</label><p class="dim small">Aggiunge il provider “Quarry” alla configurazione di OpenCode e lo tiene aggiornato. Il resto non cambia.</p>${state!.opencodeError ? `<p class="bad small">${esc(state!.opencodeError)}</p>` : ""}</div><input id="sync" type="checkbox" data-set="syncOpencode" ${c.syncOpencode ? "checked" : ""}></div>
-  ${c.autostart === null ? "" : `<h2>Avvio</h2><div class="row"><div class="grow"><label for="autostart">Avvia Quarry con il computer</label><p class="dim small">Parte nel vassoio, senza finestra e senza caricare modelli: il primo si carica al primo messaggio.</p></div><input id="autostart" type="checkbox" data-set="autostart" ${c.autostart ? "checked" : ""}></div>`}
-  <h2>Memoria</h2><div class="row"><div class="grow"><label for="idle">Scarica il modello se non lo usi</label><p class="dim small">Libera VRAM e RAM. Il messaggio successivo lo ricarica.</p></div><select id="idle" data-set="idleMinutes" style="width:auto">${[...new Set([0, 5, 15, 30, 60, 120, c.idleMinutes])].sort((x, y) => x - y).map((m) => `<option value="${m}" ${m === c.idleMinutes ? "selected" : ""}>${m === 0 ? "Mai" : m % 60 ? `Dopo ${n(m, m % 1 ? 1 : 0)} minuti` : m === 60 ? "Dopo 1 ora" : `Dopo ${m / 60} ore`}</option>`).join("")}</select></div>
-  <h2>API locale</h2><p><code>http://127.0.0.1:${location.port}/v1</code></p><p class="dim small">Compatibile con OpenAI e raggiungibile solo da questo computer.</p>`);
-}
-
-function imagesView() {
-  const list = state!.models.filter((m) => m.kind === "image");
-  put("view", `<h2>Immagini</h2><form id="draw"><div class="form"><label>Modello<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>
-  <label>Formato<select name="size"><option>1024x1024</option><option>1344x768</option><option>768x1344</option></select></label><label class="wide">Descrizione<textarea name="prompt" rows="4" required></textarea></label></div>
-  <button class="primary" id="drawButton" data-key="draw">Genera</button> ${button("editImage", "", "Opzioni", "quiet")}</form><p class="dim small">Il modello di testo viene scaricato e torna al messaggio successivo.</p>
-  <div class="gallery" id="gallery"></div>`);
-  // The form stays as it is while a picture is made: only these parts change.
-  const form = document.getElementById("draw") as HTMLFormElement | null, go = document.getElementById("drawButton") as HTMLButtonElement | null, gallery = document.getElementById("gallery");
-  if (!form || !go || !gallery) return;
-  if (!form.dataset.filled) {
-    form.dataset.filled = "yes";
-    for (const el of form.querySelectorAll<HTMLSelectElement | HTMLTextAreaElement>("[name]")) {
-      if (draft[el.name] !== undefined) el.value = draft[el.name]!;
-      if (el instanceof HTMLSelectElement && el.selectedIndex < 0) el.selectedIndex = 0; // that model is gone
-      el.oninput = () => { draft[el.name] = el.value; };
-    }
-  }
-  go.disabled = drawing;
-  go.textContent = drawing ? "Generazione in corso" : "Genera";
-  if (gallery.childElementCount !== images.length) gallery.replaceChildren(...images);
-}
-
-let made = 0;
-async function picture(base64: string): Promise<HTMLElement> {
-  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), a = document.createElement("a"), img = document.createElement("img");
-  a.href = img.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-  a.download = `quarry-${++made}.png`;
-  img.alt = `Immagine generata ${made}`;
-  a.append(img);
-  return a;
-}
-
-const VIEWS: Record<string, [string, () => void]> = { models: ["Modelli", models], images: ["Immagini", imagesView], activity: ["Attività", activity], backends: ["Backend", backends], settings: ["Impostazioni", settings] };
+const VIEWS: Record<string, [string, () => void]> = { models: ["Modelli", models], hub: ["Scarica modelli", hub], images: ["Immagini", images], activity: ["Attività", activity], backends: ["Backend", backends], settings: ["Impostazioni", settings] };
 
 function meters() {
   const { ram, gpus } = state!.system;
@@ -181,6 +138,8 @@ function render() {
   meters();
   $("hero").hidden = !["models", "activity"].includes(view);
   hero();
+  results();
+  $("view").dataset.page = view;
   VIEWS[view]![1]();
 }
 
@@ -243,7 +202,13 @@ function edit(id: string) {
   if (!d.open) d.showModal();
 }
 
-function apply(s: State) { state = s; render(); }
+export function apply(s: State) { state = s; render(); }
+
+export async function addFolder(): Promise<boolean> {
+  const p = await askPath("folder", "Scegli una cartella per i modelli");
+  if (p) apply(await call("PATCH", "/api/settings", { modelDirs: [...new Set([...state!.settings.modelDirs, p])] }));
+  return p !== null;
+}
 
 const ACTIONS: Record<string, (arg: string) => unknown> = {
   tab: (v) => { view = v; render(); void refreshLogs(); },
@@ -254,6 +219,7 @@ const ACTIONS: Record<string, (arg: string) => unknown> = {
     await call("POST", "/api/unload", { force: busy });
   },
   refresh: async () => apply(await call("POST", "/api/refresh")),
+  ...imageActions, ...hubActions, agents: chooseModels,
   edit, editImage: () => edit(document.querySelector<HTMLSelectElement>("#draw [name=model]")!.value),
   close: () => $<HTMLDialogElement>("dialog").close(),
   remove: async (id) => { await call("DELETE", `/api/models/${encodeURIComponent(id)}`).then(apply); $<HTMLDialogElement>("dialog").close(); },
@@ -263,7 +229,7 @@ const ACTIONS: Record<string, (arg: string) => unknown> = {
     // An image model still needs its other files.
     if (state!.models.find((m) => m.id === id)?.kind === "image") { view = "images"; render(); edit(id); $("dialog").querySelector("details")!.open = true; }
   },
-  addDir: async () => { const p = await askPath("folder", "Aggiungi una cartella"); if (p) apply(await call("PATCH", "/api/settings", { modelDirs: [...new Set([...state!.settings.modelDirs, p])] })); },
+  addDir: addFolder,
   removeDir: async (d) => apply(await call("PATCH", "/api/settings", { modelDirs: state!.settings.modelDirs.filter((x) => x !== d) })),
   locate: async (id) => { const p = await askPath("folder", `Dove si trova ${backendOf(id)?.name}?`); if (p) apply(await call("PATCH", "/api/settings", { backends: { [id]: p } })); },
 };
@@ -274,22 +240,17 @@ document.addEventListener("click", async (ev) => {
   try { await ACTIONS[el.dataset.act!]!(el.dataset.arg ?? ""); } catch (e) { toast((e as Error).message); }
 });
 document.addEventListener("change", async (ev) => {
-  const el = ev.target as HTMLInputElement, key = el.dataset?.set;
-  if (!key) return;
-  try { apply(await call("PATCH", "/api/settings", { [key]: el.type === "checkbox" ? el.checked : Number(el.value) })); }
+  const el = ev.target as HTMLInputElement, key = el.dataset?.set, agent = el.dataset?.agent;
+  if (!key && !agent) return;
+  try { apply(await call("PATCH", "/api/settings", agent ? { agents: { [agent]: { on: el.checked } } } : { [key!]: el.type === "checkbox" ? el.checked : Number(el.value) })); }
   catch (e) { toast((e as Error).message); drawn.delete("view"); el.blur(); apply(await call("GET", "/api/state")); }
 });
 document.addEventListener("submit", async (ev) => {
   const form = ev.target as HTMLFormElement;
+  if (form.id === "hub") { ev.preventDefault(); return submitSearch(); }
   if (form.id !== "draw") return;
   ev.preventDefault();
-  if (drawing) return;
-  const body = Object.fromEntries(new FormData(form));
-  drawing = true;
-  render();
-  try { images = [...await Promise.all((await call("POST", "/v1/images/generations", body)).data.map((d: any) => picture(d.b64_json))), ...images]; }
-  catch (e) { toast((e as Error).message); }
-  finally { drawing = false; render(); }
+  try { await draw(form); } catch (e) { toast((e as Error).message); }
 });
 
 const events = new EventSource("/api/events");

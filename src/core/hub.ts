@@ -1,0 +1,109 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { UserError } from "./types.ts";
+import { writeAtomic } from "./util.ts";
+
+export interface HubFile { path: string; size: number; sha256: string }
+/** One model as a person would choose it: a file, or all the parts of a split one. */
+export interface HubChoice { name: string; size: number; files: HubFile[] }
+export interface HubRepo { id: string; rev: string; url: string; gated: boolean; choices: HubChoice[]; projectors: HubFile[] }
+export interface HubResult { id: string; downloads: number; likes: number; gated: boolean; updated: string | null }
+
+const REPO = /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/;
+const next = (r: Response) => /<([^>]+)>;\s*rel="next"/.exec(r.headers.get("link") ?? "")?.[1] ?? null;
+
+/** Group the parts of split models. Vision projectors and draft models are not models of their own. */
+export function choicesOf(files: HubFile[]): { choices: HubChoice[]; projectors: HubFile[] } {
+  const groups = new Map<string, HubFile[]>(), projectors: HubFile[] = [];
+  const paths = new Set(files.map((f) => f.path));
+  for (const f of files) {
+    const base = path.posix.basename(f.path);
+    if (/\.gguf$/i.test(base) && /mmproj/i.test(base)) { projectors.push(f); continue; }
+    if (!/\.(gguf|basalt)$/i.test(base) || /^mtp-|imatrix/i.test(base)) continue;
+    const split = /^(.*)-\d{5}-of-\d{5}\.gguf$/i.exec(f.path)?.[1], part = /^(.*)-(\d\d)\.basalt$/i.exec(f.path);
+    const first = part && [`${part[1]}.basalt`, `${part[1]}-01.basalt`].find((p) => paths.has(p));
+    const name = split ?? (first ? part![1]! : f.path.replace(/\.\w+$/, ""));
+    groups.set(name, [...(groups.get(name) ?? []), f]);
+  }
+  const complete = ([, g]: [string, HubFile[]]) => { const of = /-of-(\d{5})\.gguf$/i.exec(g[0]!.path)?.[1]; return !of || g.length === Number(of); };
+  const choices = [...groups].filter(complete).map(([name, g]) => ({ name, size: g.reduce((a, f) => a + f.size, 0), files: g.sort((a, b) => a.path.localeCompare(b.path)) }));
+  return { choices: choices.sort((a, b) => a.size - b.size), projectors: projectors.sort((a, b) => a.size - b.size) };
+}
+
+/** Hugging Face: searching, listing a repository, and the account for models that ask for one. */
+export class Hub {
+  base = "https://huggingface.co";
+  user: string | null = null;
+  private token: string | null = null;
+  private readonly file: string;
+  constructor(home: string) { this.file = path.join(home, "huggingface.json"); }
+
+  async load(): Promise<void> {
+    const s = await fs.readFile(this.file, "utf8").then(JSON.parse).catch(() => null);
+    if (typeof s?.token === "string" && typeof s.user === "string") { this.token = s.token; this.user = s.user; }
+  }
+
+  /** The token goes to Hugging Face only: fetch drops it when a download moves to another host. */
+  headers(token = this.token): Record<string, string> { return { "user-agent": "quarry", ...(token ? { authorization: `Bearer ${token}` } : {}) }; }
+
+  async login(token: unknown): Promise<void> {
+    if (typeof token !== "string" || !/^hf_\w{10,}$/.test(token.trim())) throw new UserError("Il token di Hugging Face inizia con \"hf_\". Copialo per intero.");
+    const t = token.trim(), who: any = await this.json("/api/whoami-v2", t);
+    if (typeof who?.name !== "string") throw new UserError("Hugging Face non ha riconosciuto il token.", 502);
+    await writeAtomic(this.file, JSON.stringify({ token: t, user: who.name }) + "\n"); // readable by this user only, like Hugging Face's own tools
+    this.token = t; this.user = who.name;
+  }
+
+  async logout(): Promise<void> { await fs.rm(this.file, { force: true }); this.token = null; this.user = null; }
+
+  explain(status: number, repo?: string): UserError {
+    if (status === 401 && !repo) return new UserError("Hugging Face non accetta il token. Creane uno nuovo.", 401);
+    if (status === 401 || status === 403) return new UserError(this.user ? `Per scaricare ${repo ?? "questo modello"} accetta prima le condizioni sulla sua pagina di Hugging Face.` : `${repo ?? "Questo modello"} non esiste oppure richiede l'accesso a Hugging Face.`, 403);
+    if (status === 404) return new UserError("Non trovato su Hugging Face.", 404);
+    if (status === 429) return new UserError("Troppe richieste a Hugging Face. Riprova tra qualche minuto.", 429);
+    return new UserError(`Hugging Face ha risposto con un errore (${status}).`, 502);
+  }
+
+  private async get(url: string, token = this.token, repo?: string): Promise<Response> {
+    const u = new URL(url, this.base);
+    if (u.origin !== new URL(this.base).origin) throw new UserError("Indirizzo di Hugging Face non valido.", 502);
+    const r = await fetch(u, { headers: this.headers(token), signal: AbortSignal.timeout(15_000) }).catch(() => { throw new UserError("Hugging Face non risponde. Controlla la connessione.", 502); });
+    if (!r.ok) throw this.explain(r.status, repo);
+    return r;
+  }
+  private async json(url: string, token = this.token, repo?: string): Promise<any> {
+    return (await this.get(url, token, repo)).json().catch(() => { throw new UserError("Risposta di Hugging Face non leggibile.", 502); });
+  }
+
+  async search(text: string, format: string, cursor: string | null): Promise<{ items: HubResult[]; next: string | null }> {
+    if (format !== "gguf" && format !== "basalt") throw new UserError("Formato sconosciuto.");
+    const p = new URLSearchParams({ filter: format, sort: "downloads", direction: "-1", limit: "20" });
+    if (text.trim()) p.set("search", text.trim());
+    for (const f of ["downloads", "likes", "gated", "lastModified"]) p.append("expand[]", f);
+    if (cursor) p.set("cursor", cursor);
+    const r = await this.get(`/api/models?${p}`), list: any = await r.json().catch(() => null), more = next(r);
+    if (!Array.isArray(list)) throw new UserError("Risposta di Hugging Face non leggibile.", 502);
+    return {
+      items: list.filter((m) => REPO.test(m?.id)).map((m) => ({ id: m.id, downloads: Number(m.downloads) || 0, likes: Number(m.likes) || 0, gated: Boolean(m.gated), updated: m.lastModified ?? null })),
+      next: more && new URL(more, this.base).searchParams.get("cursor"),
+    };
+  }
+
+  async repo(id: string, rev?: string): Promise<HubRepo> {
+    if (!REPO.test(id)) throw new UserError("Il nome deve essere come \"autore/modello\".");
+    if (rev !== undefined && !/^[0-9a-f]{40}$/.test(rev)) throw new UserError("Versione non valida.");
+    const info = await this.json(`/api/models/${id}`, this.token, id), sha = rev ?? info.sha;
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new UserError("Risposta di Hugging Face non leggibile.", 502);
+    const files: HubFile[] = [];
+    let url: string | null = `/api/models/${id}/tree/${sha}?recursive=true`;
+    for (let page = 0; url && page < 20; page++) {
+      const r: Response = await this.get(url, this.token, id), list: any = await r.json().catch(() => null);
+      if (!Array.isArray(list)) throw new UserError("Risposta di Hugging Face non leggibile.", 502);
+      for (const f of list) if (f?.type === "file" && typeof f.path === "string" && /^[0-9a-f]{64}$/.test(f.lfs?.oid) && Number.isSafeInteger(f.lfs.size)) files.push({ path: f.path, size: f.lfs.size, sha256: f.lfs.oid });
+      url = next(r);
+    }
+    return { id, rev: sha, url: `${this.base}/${id}`, gated: Boolean(info.gated), ...choicesOf(files) };
+  }
+
+  fileUrl(repo: string, rev: string, file: string): string { return `${this.base}/${repo}/resolve/${rev}/${file.split("/").map(encodeURIComponent).join("/")}`; }
+}

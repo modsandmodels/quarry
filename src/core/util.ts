@@ -38,7 +38,7 @@ export async function eachLimited<T, R>(items: T[], limit: number, f: (item: T) 
 }
 
 /** Write beside the target, then rename: a crash never leaves half a file. */
-export async function writeAtomic(file: string, text: string): Promise<void> {
+export async function writeAtomic(file: string, text: string | Uint8Array): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const target = await fs.realpath(file).catch(() => file);
   const mode = await fs.stat(target).then((s) => s.mode & 0o777, () => 0o600);

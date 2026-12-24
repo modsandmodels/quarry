@@ -2,7 +2,7 @@
 
 ## Models
 
-Turn on **Impostazioni → Mostra i modelli in OpenCode**. Quarry adds a `quarry` provider to `opencode.json` and keeps its model list current. It changes nothing else, and saves the original once as `opencode.json.prima-di-quarry`.
+Turn on **Impostazioni → Agenti → OpenCode**, and use **Scegli i modelli** to pick what it sees. Quarry adds a `quarry` provider to `opencode.json` and keeps its model list current. It changes nothing else, and saves the original once as `opencode.json.prima-di-quarry`.
 
 Choose a Quarry model and send a message. That message loads the model, after unloading the previous one. Quarry must be running.
 

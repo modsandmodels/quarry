@@ -3,10 +3,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Quarry } from "./core/quarry.ts";
 import { createServer, listen } from "./core/server.ts";
-import { configHome } from "./core/util.ts";
+import { configHome, run } from "./core/util.ts";
 
 const q = new Quarry(configHome());
 await q.store.load();
+const pictures = process.platform === "linux" ? await run("xdg-user-dir", ["PICTURES"]) : null;
+if (pictures && path.isAbsolute(pictures)) q.gallery.dir = path.join(pictures, "Quarry");
 const server = createServer(q, { uiDir: path.join(path.dirname(fileURLToPath(import.meta.url)), "ui") });
 let port: number;
 // Take the port first: a second copy must not touch the first one's engine.

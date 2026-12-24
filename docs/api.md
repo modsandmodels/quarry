@@ -53,4 +53,19 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `POST /api/models` | `{"path", "backend"}` |
 | `PATCH /api/models/ID` | `{"name", "backend", "options", "hidden"}` |
 | `DELETE /api/models/ID` | Removes it from the list. The file stays. |
-| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "syncOpencode", "autostart", "port"}`. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
+| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "agents", "agentGuide", "autostart", "port"}`. `agents` is `{"opencode": {"on", "except"}, "dsh": …, "pi": …}`, where `except` lists the models an agent does not see. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
+
+## Pictures and downloads
+
+| Request | Body |
+| --- | --- |
+| `POST /api/draw` | `{"model", "prompt", "size", "negative_prompt", "seed"}`. Starts one picture; follow `drawing` and `drawn` in the state. |
+| `POST /api/draw/cancel` | Stops at the engine's next step. |
+| `GET /api/pictures`, `GET /api/pictures/NAME` | The gallery, and one picture. |
+| `POST /api/pictures/delete` | `{"names"}`. The desktop app moves them to the bin. |
+| `GET /api/hub/search?format=&q=&cursor=` | Models on Hugging Face, `gguf` or `basalt`. |
+| `GET /api/hub/repo?id=` | What a repository offers, with sizes. |
+| `POST /api/hub/downloads` | `{"repo", "rev", "name", "projector", "dir"}` |
+| `POST /api/hub/downloads/ID` | `{"action"}`: `pause`, `resume` or `cancel`. |
+
+`GET /agents.md` has the same calls explained for coding agents, with every option of every backend.

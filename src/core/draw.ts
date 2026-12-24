@@ -1,0 +1,142 @@
+import { randomInt } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { DrawClock, type DrawProfile, type DrawProgress, isDrawProfile, scaled } from "./draw-clock.ts";
+import type { Lease } from "./engine.ts";
+import type { Quarry } from "./quarry.ts";
+import { type Model, type Options, UserError } from "./types.ts";
+import { sleep, writeAtomic } from "./util.ts";
+
+export interface Drawing extends DrawProgress { id: number; model: string; prompt: string; cancelling: boolean }
+export interface DrawResult { id: number; names: string[]; error: string | null }
+
+/** The active LoRA, checked to be inside its folder. */
+export function loraFile(o: Options): { file: string; name: string } | null {
+  if (!o.lora) return null;
+  const dir = path.resolve(String(o.loraDir)), file = path.resolve(dir, String(o.lora));
+  if (!o.loraDir || !file.startsWith(dir + path.sep)) throw new UserError("La LoRA attiva deve essere un file dentro la cartella LoRA. Controlla le opzioni del modello.");
+  return { file, name: path.relative(dir, file).split(path.sep).join("/") };
+}
+
+/** Makes one picture at a time and keeps it, whether or not a window is open. */
+export class Studio {
+  current: Drawing | null = null;
+  last: DrawResult | null = null;
+  /** Goes up when the folder's contents change, so that clients know to read it again. */
+  version = 0;
+  private readonly q: Quarry;
+  private readonly file: string;
+  private profiles: Record<string, unknown> | null = null;
+  private abort: AbortController | null = null;
+  private count = 0;
+  /** The engine that has already made a picture: the first one also reads the weights. */
+  private warm = "";
+  private work: Promise<void> = Promise.resolve();
+
+  constructor(q: Quarry, home: string) { this.q = q; this.file = path.join(home, "drawings.json"); }
+
+  start(body: any): number {
+    if (this.current) throw new UserError("Sto già generando un'immagine.", 409);
+    const model = this.q.models.find((m) => m.id === body.model);
+    if (!model) throw new UserError("Modello non trovato.", 404);
+    if (model.kind !== "image") throw new UserError(`${model.name} non genera immagini.`);
+    const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+    if (!prompt) throw new UserError("Scrivi una descrizione.");
+    const size = /^(\d{2,4})x(\d{2,4})$/.exec(String(body.size ?? "1024x1024")), width = Number(size?.[1]), height = Number(size?.[2]);
+    if (!size || [width, height].some((v) => v < 64 || v > 4096 || v % 16)) throw new UserError("Il formato deve avere lati tra 64 e 4096, multipli di 16.");
+    const lora = loraFile(model.options), steps = Number(model.options.steps), cfg = Number(model.options.cfg), seed = Number.isInteger(body.seed) && body.seed >= 0 ? body.seed : randomInt(2 ** 31);
+    const id = ++this.count, abort = this.abort = new AbortController();
+    this.last = null;
+    const request = {
+      prompt, negative_prompt: String(body.negative_prompt ?? ""), width, height, seed, batch_count: 1, output_format: "png",
+      sample_params: { sample_steps: steps, guidance: { txt_cfg: cfg } }, lora: lora ? [{ path: lora.name, multiplier: 1 }] : [],
+    };
+    this.current = { id, model: model.id, prompt, cancelling: false, phase: "loading", step: null, steps, progress: null, elapsedMs: 0, etaMs: null };
+    this.work = this.run(id, model, request, abort).then((names) => { this.last = { id, names, error: null }; }, (e) => { this.last = { id, names: [], error: abort.signal.aborted ? null : (e as Error).message }; })
+      .finally(() => { this.current = null; this.abort = null; this.q.changed(); });
+    this.q.changed();
+    return id;
+  }
+
+  /** Stop at the engine's next step. */
+  cancel(): void {
+    if (!this.current || !this.abort) return;
+    this.current = { ...this.current, cancelling: true };
+    this.abort.abort();
+    const e = this.q.engine.state;
+    // Still loading, for this picture only: nobody needs that engine any more.
+    if (e.status === "loading" && e.model === this.current.model && e.waiting === 0) void this.q.engine.unload().catch(() => {});
+    this.q.changed();
+  }
+
+  async close(): Promise<void> { this.abort?.abort(); await this.work; }
+
+  private key = (m: Model, pixels: number, cold: boolean) => [m.id, m.sizeBytes, Number(m.options.cfg) > 1 ? "cfg" : "", cold ? "cold" : "", pixels].join("|");
+
+  private async past(m: Model, pixels: number, cold: boolean): Promise<DrawProfile | undefined> {
+    this.profiles ??= await fs.readFile(this.file, "utf8").then(JSON.parse).then((v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {}), () => ({}));
+    // A warm engine starts sooner than a cold one but draws at the same pace: until it has its own record, that one will do.
+    for (const c of cold ? [true] : [false, true]) {
+      const prefix = this.key(m, 0, c).slice(0, -1), exact = this.profiles![this.key(m, pixels, c)];
+      const near = isDrawProfile(exact) ? exact : Object.entries(this.profiles!).find(([k, v]) => k.startsWith(prefix) && isDrawProfile(v))?.[1];
+      if (near) return scaled(near as DrawProfile, pixels);
+    }
+    return undefined;
+  }
+
+  private async run(id: number, model: Model, request: any, abort: AbortController): Promise<string[]> {
+    const pixels = request.width * request.height, began = Date.now(), e = this.q.engine;
+    const cold = !(e.state.status === "ready" && e.state.model === model.id && this.warm === `${e.pid}`);
+    const clock = new DrawClock(began, request.sample_params.sample_steps, pixels, await this.past(model, pixels, cold));
+    const publish = () => {
+      if (this.current?.id !== id) return;
+      // Before the engine says otherwise a load takes no measurable time: image engines read the weights later.
+      this.current = { ...this.current, ...clock.snapshot(Date.now(), e.state.load?.etaMs ?? 0) };
+      this.q.changed();
+    };
+    publish();
+    const tick = setInterval(publish, 1000);
+    let lease: Lease | null = null;
+    try {
+      lease = await e.acquire(model.id, abort.signal);
+      clock.begin(Date.now());
+      publish();
+      const images = await this.job(lease, request, abort.signal, (stage, done, total) => { clock.stage(Date.now(), stage, done, total); publish(); });
+      const now = Date.now(), profile = clock.finish(now), names: string[] = [];
+      for (const b of images) names.push(await this.q.gallery.save(Buffer.from(b, "base64"), {
+        prompt: request.prompt, ...(request.negative_prompt ? { negative_prompt: request.negative_prompt } : {}), model: model.id, model_name: model.name, width: request.width, height: request.height,
+        steps: request.sample_params.sample_steps, cfg: request.sample_params.guidance.txt_cfg, seed: request.seed, elapsed_s: Math.round((now - began) / 100) / 10, created_at: new Date(now).toISOString(),
+      }));
+      this.version++;
+      this.warm = `${e.pid}`;
+      if (profile) { this.profiles![this.key(model, pixels, cold)] = profile; void writeAtomic(this.file, JSON.stringify(this.profiles)).catch(() => {}); }
+      return names;
+    } finally { clearInterval(tick); lease?.release(); }
+  }
+
+  /** Follow one job of stable-diffusion.cpp's own API, which reports its stages. */
+  private async job(lease: Lease, request: object, signal: AbortSignal, onStage: (stage: string, done: number | null, total: number | null) => void): Promise<string[]> {
+    const call = async (method: string, p: string, body?: object): Promise<any> => {
+      const r = await fetch(lease.baseUrl + p, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.any([lease.signal, AbortSignal.timeout(15_000)]) });
+      const j: any = await r.json().catch(() => ({}));
+      if (r.status === 404 && method === "POST") throw new UserError("Questa versione di stable-diffusion.cpp è troppo vecchia: aggiornala.", 502);
+      if (!r.ok) throw new UserError(String(j.message ?? j.error?.message ?? j.error ?? `Errore ${r.status} dal motore`), 502);
+      return j;
+    };
+    const died = (e: unknown) => { throw lease.signal.aborted ? new UserError(`${lease.backend.name} si è chiuso durante la generazione. Guarda il log in Attività.`, 502) : e; };
+    const { id } = await call("POST", "/sdcpp/v1/img_gen", request).catch(died);
+    let seen = "", asked = false, failures = 0;
+    for (;;) {
+      if (signal.aborted && !asked) { asked = true; await call("POST", `/sdcpp/v1/jobs/${id}/cancel`, {}).catch(() => {}); }
+      const j = await call("GET", `/sdcpp/v1/jobs/${id}`).catch((e) => { if (lease.signal.aborted || ++failures > 5) died(e); return null; });
+      if (j) {
+        failures = 0;
+        if (j.status === "completed" && !asked) return (j.result?.images ?? []).map((i: any) => i.b64_json);
+        if (["completed", "failed", "cancelled"].includes(j.status)) throw new UserError(asked ? "Generazione annullata." : String(j.error?.message ?? "Il motore non ha generato l'immagine."), 502);
+        const p = j.progress ?? {}, now = `${p.stage}|${p.completed}`;
+        if (now !== seen) { seen = now; onStage(String(p.stage), p.completed ?? null, p.total ?? null); }
+      }
+      await sleep(100);
+    }
+  }
+}

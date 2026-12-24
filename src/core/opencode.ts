@@ -18,19 +18,32 @@ function entry(m: Model) {
   };
 }
 
+/** Another program's settings: refused unless they can be written back exactly. */
+export async function readJson(file: string, empty: object): Promise<{ text: string; conf: any }> {
+  const text = await fs.readFile(file, "utf8").catch((e) => { if (e.code === "ENOENT") return ""; throw e; });
+  let conf: any;
+  try { conf = text.trim() ? JSON.parse(text) : empty; }
+  catch { throw new UserError(`${file} contiene commenti o errori: Quarry non lo modifica.`, 409); }
+  if (losesDigits(text)) throw new UserError(`${file} contiene numeri troppo lunghi per essere riscritti uguali: Quarry non lo modifica.`, 409);
+  if (!conf || typeof conf !== "object" || Array.isArray(conf)) throw new UserError(`${file} non è un oggetto JSON.`, 409);
+  if (conf.providers !== undefined && (typeof conf.providers !== "object" || !conf.providers || Array.isArray(conf.providers))) throw new UserError(`"providers" in ${file} non è valido.`, 409);
+  return { text, conf };
+}
+
+/** Write only what changed, keeping a copy of the file as it was before the first time. */
+export async function writeJson(file: string, text: string, conf: object, next: object): Promise<boolean> {
+  if (JSON.stringify(next) === JSON.stringify(conf)) return false;
+  if (text && !(await fs.access(`${file}.prima-di-quarry`).then(() => true, () => false))) await fs.writeFile(`${file}.prima-di-quarry`, text, { mode: 0o600 });
+  await writeAtomic(file, JSON.stringify(next, null, 2) + "\n");
+  return true;
+}
+
 async function read(): Promise<{ file: string; text: string; conf: any }> {
   const dir = opencodeDir();
   if (await fs.access(path.join(dir, "opencode.jsonc")).then(() => true, () => false))
     throw new UserError("OpenCode usa opencode.jsonc: Quarry non lo modifica per non perdere i commenti. Aggiungi il provider a mano (vedi docs/opencode.md).", 409);
   const file = path.join(dir, "opencode.json");
-  const text = await fs.readFile(file, "utf8").catch((e) => { if (e.code === "ENOENT") return ""; throw e; });
-  let conf: any;
-  try { conf = text.trim() ? JSON.parse(text) : { $schema: "https://opencode.ai/config.json" }; }
-  catch { throw new UserError(`${file} contiene commenti o errori: Quarry non lo modifica.`, 409); }
-  if (losesDigits(text)) throw new UserError(`${file} contiene numeri troppo lunghi per essere riscritti uguali: Quarry non lo modifica.`, 409);
-  if (!conf || typeof conf !== "object" || Array.isArray(conf)) throw new UserError(`${file} non è un oggetto JSON.`, 409);
-  if (conf.providers !== undefined && (typeof conf.providers !== "object" || !conf.providers || Array.isArray(conf.providers))) throw new UserError(`"providers" in ${file} non è valido.`, 409);
-  return { file, text, conf };
+  return { file, ...(await readJson(file, { $schema: "https://opencode.ai/config.json" })) };
 }
 
 /** Numbers JavaScript would change by reading and writing them back. */
@@ -55,10 +68,7 @@ export async function syncOpencode(models: Model[], port: number): Promise<boole
       },
     },
   };
-  if (JSON.stringify(next) === JSON.stringify(conf)) return false;
-  if (text && !(await fs.access(`${file}.prima-di-quarry`).then(() => true, () => false))) await fs.writeFile(`${file}.prima-di-quarry`, text, { mode: 0o600 });
-  await writeAtomic(file, JSON.stringify(next, null, 2) + "\n");
-  return true;
+  return writeJson(file, text, conf, next);
 }
 
 export async function removeFromOpencode(): Promise<void> {

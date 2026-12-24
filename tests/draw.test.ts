@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { DrawClock } from "../src/core/draw-clock.ts";
+import { Gallery } from "../src/core/gallery.ts";
+import { studio, tempHome, until } from "./helpers.ts";
+
+const skip = process.platform === "win32"; // the stand-in is a script, which Windows cannot start directly
+async function images(t: TestContext, how: object = {}) {
+  const s = await studio(t, {}), bin = path.join(s.home, "sd"), file = path.join(s.dir, "pic.safetensors");
+  await fs.mkdir(bin);
+  await fs.writeFile(path.join(bin, "sd-server"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(import.meta.dirname, "fake-sd.mjs")}" "$@"\n`, { mode: 0o755 });
+  await fs.writeFile(file, JSON.stringify(how));
+  await s.call("/api/settings", { backends: { "stable-diffusion.cpp": bin } }, "PATCH");
+  const { id } = (await s.call("/api/models", { path: file })).json;
+  await s.call(`/api/models/${id}`, { options: { steps: 4, cfg: 1 } }, "PATCH");
+  s.q.gallery.dir = path.join(s.home, "pictures");
+  const draw = (extra: object = {}) => s.call("/api/draw", { model: id, prompt: "una mela", size: "512x768", ...extra });
+  const done = () => until(() => s.q.studio.current === null, 8000);
+  return { ...s, id, draw, done };
+}
+
+/** Times measured on a real 1024x1024 picture: 1.5 s to the first step, 0.8 s a step, 2.7 s to finish. */
+function play(clock: DrawClock, k = 1) {
+  const seen: { at: number; eta: number | null; p: number | null }[] = [], end = 9820 * k;
+  clock.begin(0);
+  for (let ms = 0; ms < end; ms += 100) {
+    const t = ms / k;
+    if (t >= 1510 && t < 7150) clock.stage(ms, "sampling", Math.min(8, 1 + Math.floor((t - 1510) / 800)), 8);
+    else if (t >= 7150) clock.stage(ms, t < 9670 ? "tiling" : "encoding", t < 9670 ? Math.floor((t - 7150) / 52) : 0, t < 9670 ? 49 : 1);
+    if (ms % 1000 === 0) { const s = clock.snapshot(ms); seen.push({ at: ms, eta: s.etaMs, p: s.progress }); }
+  }
+  return { seen, worst: Math.max(...seen.map((s) => (s.eta === null ? 0 : Math.abs(s.at + s.eta - end)))), profile: clock.finish(end)! };
+}
+
+test("ETA delle immagini: assente senza dati, precisa dalla seconda, adattata se la scheda è più lenta", () => {
+  const first = play(new DrawClock(0, 8, 1 << 20));
+  assert.ok(first.seen.slice(0, 7).every((s) => s.eta === null));
+  const second = play(new DrawClock(0, 8, 1 << 20, first.profile));
+  assert.ok(second.worst < 300, String(second.worst));
+  assert.ok(second.seen.every((s, i) => i === 0 || s.p! >= second.seen[i - 1]!.p!));
+  // Twice as slow as last time: seen from the third step on.
+  const slow = play(new DrawClock(0, 8, 1 << 20, first.profile), 2).seen.find((s) => s.at === 9000)!;
+  assert.ok(Math.abs(slow.at + slow.eta! - 19_640) < 3500, String(slow.eta));
+});
+
+test("generazione: salvata con i suoi dati, seguita passo per passo", { skip }, async (t) => {
+  const s = await images(t), phases = new Set<string>();
+  const off = s.q.onChange(() => { if (s.q.studio.current) phases.add(s.q.studio.current.phase); });
+  assert.equal((await s.draw()).status, 200);
+  assert.equal((await s.draw()).status, 409);
+  await s.done(); off();
+  assert.deepEqual([...phases].slice(-3), ["preparing", "sampling", "finishing"]);
+  const { items } = (await s.call("/api/pictures")).json, [p] = items;
+  assert.equal(items.length, 1);
+  assert.deepEqual([p.info.prompt, p.info.width, p.info.height, p.info.steps, p.info.model], ["una mela", 512, 768, 4, s.id]);
+  assert.ok(Number.isInteger(p.info.seed) && p.info.seed >= 0);
+  assert.deepEqual((await s.call("/api/state")).json.drawn, { id: 1, names: [p.name], error: null });
+  const file = await fetch(`${s.base}/api/pictures/${encodeURIComponent(p.name)}`);
+  assert.deepEqual([file.headers.get("content-type"), (await file.arrayBuffer()).byteLength], ["image/png", p.bytes]);
+  await s.draw({ seed: 5 }); // now there is something to base an estimate on
+  await until(() => s.q.studio.current?.phase === "sampling");
+  assert.notEqual(s.q.studio.current!.etaMs, null);
+  await s.done();
+  assert.equal((await s.call("/api/pictures")).json.items[0].info.seed, 5);
+});
+
+test("generazione annullata, fallita o interrotta: niente file, motivo chiaro, si riparte", { skip }, async (t) => {
+  const s = await images(t, { stepMs: 200 });
+  await s.draw();
+  await until(() => s.q.studio.current?.phase === "sampling");
+  await s.call("/api/draw/cancel", {});
+  await s.done();
+  assert.deepEqual([s.q.studio.last!.error, s.q.studio.last!.names, s.q.engine.state.inFlight], [null, [], 0]);
+  for (const [how, why] of [[{ fail: true }, /memoria finita/], [{ die: true }, /si è chiuso/], [{ old: true }, /troppo vecchia/], [{ garbage: true }, /PNG/]] as const) {
+    await s.call("/api/unload", { force: true });
+    await fs.writeFile(path.join(s.dir, "pic.safetensors"), JSON.stringify(how));
+    await s.draw(); await s.done();
+    assert.match(s.q.studio.last!.error!, why);
+  }
+  assert.deepEqual((await s.call("/api/pictures")).json.items, []);
+  await s.call("/api/unload", { force: true });
+  await fs.writeFile(path.join(s.dir, "pic.safetensors"), "{}");
+  await s.draw(); await s.done();
+  assert.equal(s.q.studio.last!.names.length, 1);
+  for (const bad of [{ prompt: " " }, { size: "10x10" }, { size: "1000x1001" }, { model: "zzz" }]) assert.ok((await s.draw(bad)).status >= 400);
+});
+
+test("chiudere Quarry durante una generazione non lascia il motore acceso", { skip }, async (t) => {
+  const s = await images(t, { stepMs: 2000 });
+  await s.draw();
+  await until(() => s.q.studio.current?.phase === "preparing");
+  const pid = s.q.engine.pid!;
+  await s.q.close();
+  assert.throws(() => process.kill(pid, 0));
+  assert.equal(s.q.studio.current, null);
+});
+
+test("galleria: solo i propri file, eliminazione completa o nessuna", async (t) => {
+  const home = await tempHome(t), g = new Gallery(path.join(home, "g")), png = Buffer.from("89504e470d0a1a0a", "hex");
+  assert.deepEqual(await g.list(), []);
+  const info = { prompt: "p", model: "m", model_name: "M", width: 1, height: 1, steps: 1, cfg: 1, seed: 7, elapsed_s: 1, created_at: "2026-12-24T10:00:00.000Z" };
+  const a = await g.save(png, info), b = await g.save(png, info);
+  assert.notEqual(a, b);
+  await fs.writeFile(path.join(home, "fuori.png"), png);
+  await fs.writeFile(path.join(g.dir, "nota.txt"), "");
+  await fs.writeFile(path.join(g.dir, "altra.png"), png); await fs.writeFile(path.join(g.dir, "altra.png.json"), "rotto");
+  await fs.mkdir(path.join(g.dir, "cartella.png"));
+  if (process.platform !== "win32") await fs.symlink(path.join(home, "fuori.png"), path.join(g.dir, "link.png"));
+  assert.deepEqual((await g.list()).map((p) => p.name).sort(), [a, b, "altra.png"].sort());
+  for (const bad of ["../fuori.png", "..\\fuori.png", "/etc/x.png", "link.png", "cartella.png", ".png", "nota.txt", "x\0.png", 3, null]) await assert.rejects(g.file(bad), /non trovata/, String(bad));
+  await assert.rejects(g.remove([a, "../fuori.png"]), /non trovata/);
+  await g.file(a); // still there
+  const binned: string[] = [];
+  assert.equal(await g.remove([a, a]), 1);
+  await assert.rejects(fs.stat(path.join(g.dir, `${a}.json`)));
+  g.trash = async (f) => { binned.push(path.basename(f)); await fs.rm(f); };
+  await g.remove([b]);
+  assert.deepEqual(binned, [b, `${b}.json`]);
+  await fs.stat(path.join(home, "fuori.png"));
+});

@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { AGENTS, type AgentId, type AgentSetting } from "./agents.ts";
 import type { Options } from "./types.ts";
 import { UserError } from "./types.ts";
 import { writeAtomic } from "./util.ts";
@@ -15,11 +16,13 @@ export interface Config {
   models: SavedModel[];
   /** Unload after this many idle minutes; 0 keeps the model loaded. */
   idleMinutes: number;
-  /** Keep OpenCode's model list up to date. */
-  syncOpencode: boolean;
+  /** Coding agents whose model list Quarry keeps up to date. */
+  agents: Record<AgentId, AgentSetting>;
+  /** Keep the guide for coding agents installed. */
+  agentGuide: boolean;
 }
 
-export const DEFAULTS: Config = { port: 7411, modelDirs: [], backends: {}, models: [], idleMinutes: 0, syncOpencode: false };
+export const DEFAULTS: Config = { port: 7411, modelDirs: [], backends: {}, models: [], idleMinutes: 0, agentGuide: false, agents: { opencode: { on: false, except: [] }, dsh: { on: false, except: [] }, pi: { on: false, except: [] } } };
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
@@ -30,7 +33,8 @@ export function validateConfig(c: Config): Config {
   if (!c.backends || typeof c.backends !== "object" || Array.isArray(c.backends)) fail("La configurazione dei backend non è valida.");
   if (!Array.isArray(c.models) || !c.models.every((m) => m && typeof m.id === "string" && typeof m.path === "string")) fail("L'elenco dei modelli non è valido.");
   if (typeof c.idleMinutes !== "number" || !(c.idleMinutes >= 0 && c.idleMinutes <= 10080)) fail("Il tempo di inattività non è valido.");
-  if (typeof c.syncOpencode !== "boolean") fail("L'opzione OpenCode non è valida.");
+  if (typeof c.agentGuide !== "boolean") fail("L'opzione della guida non è valida.");
+  if (!c.agents || Object.keys(c.agents).some((k) => !AGENTS.includes(k as AgentId)) || !AGENTS.every((k) => typeof c.agents[k]?.on === "boolean" && strings(c.agents[k].except))) fail("Le opzioni degli agenti non sono valide.");
   return c;
 }
 
@@ -49,7 +53,11 @@ export class Store {
   private async read(): Promise<void> {
     const text = await fs.readFile(this.file, "utf8").catch((e) => { if (e.code === "ENOENT") return null; throw e; });
     if (text === null) return;
-    try { this.config = validateConfig({ ...structuredClone(DEFAULTS), ...JSON.parse(text) }); }
+    try {
+      const { syncOpencode, ...saved } = JSON.parse(text), base = structuredClone(DEFAULTS);
+      if (typeof syncOpencode === "boolean") base.agents.opencode.on = syncOpencode; // how it was called before the others came
+      this.config = validateConfig({ ...base, ...saved, agents: { ...base.agents, ...saved.agents } });
+    }
     catch (e) {
       const copy = `${this.file}.corrotto-${Date.now()}`;
       await fs.copyFile(this.file, copy);

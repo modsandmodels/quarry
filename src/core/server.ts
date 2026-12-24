@@ -2,7 +2,9 @@ import { createReadStream, promises as fs } from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { timingsToMetrics } from "./backends/shared.ts";
-import { removeFromOpencode } from "./opencode.ts";
+import { AGENTS, agents, removeGuide } from "./agents.ts";
+import { guideText } from "./guide.ts";
+import { loraFile } from "./draw.ts";
 import { isOwnUser } from "./peer.ts";
 import type { Quarry } from "./quarry.ts";
 import type { Lease } from "./engine.ts";
@@ -67,8 +69,10 @@ export function snapshot(q: Quarry) {
   const c = q.store.config;
   return {
     engine: q.engine.state, metrics: q.engine.metrics, system: q.system,
-    models: q.models, notices: q.notices, opencodeError: q.opencodeError,
-    settings: { port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, syncOpencode: c.syncOpencode, autostart: q.autostartOn },
+    drawing: q.studio.current, drawn: q.studio.last, pictures: { version: q.studio.version, dir: q.gallery.dir, trash: q.gallery.trash !== null },
+    models: q.models, notices: q.notices, downloads: q.downloads.list(), hub: { user: q.hub.user },
+    agents: agents.map((a) => ({ id: a.id, name: a.name, found: q.agentsFound[a.id] ?? false, error: q.agentErrors[a.id] ?? null, ...c.agents[a.id] })), guideError: q.agentErrors.guide ?? null,
+    settings: { port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, agentGuide: c.agentGuide, autostart: q.autostartOn },
     backends: q.backends.map((b) => ({
       id: b.id, name: b.name, description: b.description, homepage: b.homepage, kind: b.kind, locate: b.locate, options: b.options,
       metrics: b.metrics, configuredPath: c.backends[b.id]?.path ?? null, detection: q.detections[b.id] ?? { installed: false },
@@ -137,11 +141,8 @@ export function imageBody(body: any, lease: Lease): string {
   const extra: any = { sample_params: { sample_steps: Number(body.steps ?? o.steps), guidance: { txt_cfg: Number(body.cfg ?? o.cfg) } }, seed: Number.isInteger(body.seed) ? body.seed : -1 };
   if (body.negative_prompt) extra.negative_prompt = String(body.negative_prompt);
   // This route takes the name as a file path: only the engine's own API looks it up in --lora-model-dir.
-  if (o.lora) {
-    const dir = path.resolve(String(o.loraDir)), file = path.resolve(dir, String(o.lora));
-    if (!o.loraDir || !file.startsWith(dir + path.sep)) throw new UserError("La LoRA attiva deve essere un file dentro la cartella LoRA. Controlla le opzioni del modello.");
-    extra.lora = [{ path: file, multiplier: 1 }];
-  }
+  const lora = loraFile(o);
+  if (lora) extra.lora = [{ path: lora.file, multiplier: 1 }];
   return JSON.stringify({
     prompt: `${String(body.prompt ?? "")}<sd_cpp_extra_args>${JSON.stringify(extra)}</sd_cpp_extra_args>`,
     n: body.n ?? 1, size: body.size ?? "1024x1024", output_format: "png",
@@ -224,6 +225,18 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     if (route === "GET /api/status") { await q.fresh(); return status(q); }
     if (route === "GET /api/state") { await q.fresh(); return snapshot(q); }
     if (route === "GET /api/logs") return { lines: q.engine.logs };
+    if (route === "GET /api/hub/search") return q.hub.search(url.searchParams.get("q") ?? "", url.searchParams.get("format") ?? "gguf", url.searchParams.get("cursor"));
+    if (route === "GET /api/hub/repo") return q.hub.repo(url.searchParams.get("id") ?? "");
+    if (route === "GET /api/pictures") return { items: await q.gallery.list() };
+    if (req.method === "GET" && url.pathname.startsWith("/api/pictures/")) {
+      let name: string;
+      try { name = decodeURIComponent(url.pathname.slice("/api/pictures/".length)); } catch { throw new UserError("Immagine non trovata.", 404); }
+      const file = await q.gallery.file(name), { size } = await fs.stat(file);
+      // Names are never used twice, so a picture can be kept as long as the window is open.
+      res.writeHead(200, { "content-type": "image/png", "content-length": size, "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" });
+      createReadStream(file).on("error", () => res.destroy()).pipe(res);
+      return undefined;
+    }
     if (route === "GET /api/events") {
       await q.fresh();
       if (res.destroyed) return undefined;
@@ -238,6 +251,24 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     const b = await readObject(req);
     if (route === "POST /api/load") { if (typeof b.model !== "string") throw new UserError("Indica il modello."); await q.engine.load(b.model); return status(q); }
     if (route === "POST /api/unload") { await q.engine.unload(b.force === true); return status(q); }
+    if (route === "POST /api/hub/login") { await q.hub.login(b.token); q.changed(); return { user: q.hub.user }; }
+    if (route === "POST /api/hub/logout") { await q.hub.logout(); q.changed(); return {}; }
+    if (route === "POST /api/hub/downloads") {
+      const dirs = q.store.config.modelDirs, dir = b.dir ?? dirs[0];
+      if (!dir) throw new UserError("Scegli prima una cartella per i modelli.", 409);
+      if (!dirs.includes(dir)) throw new UserError("La destinazione deve essere una delle cartelle dei modelli.");
+      // The list of files is read again here: a client only names what it wants.
+      const repo = await q.hub.repo(String(b.repo ?? ""), b.rev), choice = repo.choices.find((c) => c.name === b.name), eye = b.projector ? repo.projectors.find((p) => p.path === b.projector) : null;
+      if (!choice || eye === undefined) throw new UserError("Questa versione non è nel repository.", 404);
+      return { id: await q.downloads.add(repo.id, repo.rev, choice.name, [...choice.files, ...(eye ? [eye] : [])], dir) };
+    }
+    const download = /^\/api\/hub\/downloads\/(\w+)$/.exec(url.pathname)?.[1];
+    if (download && req.method === "POST") { await q.downloads.act(download, b.action); return {}; }
+    if (route === "POST /api/draw") return { id: q.studio.start(b) };
+    if (route === "POST /api/draw/cancel") { q.studio.cancel(); return {}; }
+    if (route === "POST /api/pictures/delete") {
+      try { return { deleted: await q.gallery.remove(b.names) }; } finally { q.studio.version++; q.changed(); }
+    }
     if (route === "POST /api/refresh") { await q.refresh(); return snapshot(q); }
     if (route === "POST /api/models") { if (typeof b.path !== "string" || !b.path) throw new UserError("Indica il file del modello."); return { id: await q.addModel(b.path, b.backend) }; }
     if (id && req.method === "PATCH") { await q.saveModel(decodeURIComponent(id), b); return snapshot(q); }
@@ -250,18 +281,26 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
         if (!q.autostart) throw new UserError("L'avvio automatico è disponibile solo nell'app installata.", 409);
       }
       const before = q.store.config;
-      const wasSynced = q.store.config.syncOpencode;
+      const wanted = b.agents === undefined ? {} : b.agents;
+      if (!wanted || typeof wanted !== "object" || Array.isArray(wanted) || Object.entries(wanted).some(([k, v]) => !AGENTS.includes(k as any) || !v || typeof v !== "object")) throw new UserError("Le opzioni degli agenti non sono valide.");
       await q.store.update((c) => {
-        for (const k of ["port", "modelDirs", "idleMinutes", "syncOpencode"] as const) if (b[k] !== undefined) (c as any)[k] = b[k];
+        for (const k of ["port", "modelDirs", "idleMinutes", "agentGuide"] as const) if (b[k] !== undefined) (c as any)[k] = b[k];
+        for (const k of AGENTS) if (wanted[k]) c.agents[k] = { on: wanted[k].on ?? c.agents[k].on, except: wanted[k].except ?? c.agents[k].except };
         for (const [k, v] of Object.entries(b.backends ?? {})) c.backends[k] = typeof v === "string" && v ? { path: v } : {};
       });
       // Last, and undone with the rest: a refused request changes nothing.
       if (b.autostart !== undefined) try { await q.autostart!.set(b.autostart); } catch (e) { await q.store.update((c) => { Object.assign(c, before); }); throw e; }
-      if (wasSynced && !q.store.config.syncOpencode) await removeFromOpencode();
+      const now = q.store.config;
+      for (const a of agents) if (before.agents[a.id].on && !now.agents[a.id].on) await a.remove();
+      if (before.agentGuide && !now.agentGuide) await removeGuide();
       await q.refresh();
-      if (b.syncOpencode === true) {
-        // Report a refusal now rather than leaving a switch that looks on.
-        try { await q.syncOpencode(); } catch (e) { await q.store.update((c) => { c.syncOpencode = false; }); throw e; }
+      // Report a refusal now rather than leaving a switch that looks on.
+      const refused = AGENTS.filter((k) => now.agents[k].on && !before.agents[k].on && q.agentErrors[k]), guide = now.agentGuide && !before.agentGuide && q.agentErrors.guide;
+      if (refused.length || guide) {
+        const why = [...refused.map((k) => q.agentErrors[k]), ...(guide ? [guide] : [])].join(" ");
+        await q.store.update((c) => { for (const k of refused) c.agents[k].on = false; if (guide) c.agentGuide = false; });
+        await q.refresh();
+        throw new UserError(why, 409);
       }
       return snapshot(q);
     }
@@ -286,6 +325,12 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
           context_length: contextOf(m),
           status: { value: q.engine.state.model === m.id && q.engine.state.status === "ready" ? "loaded" : "unloaded" },
         })) });
+      if (req.method === "GET" && url.pathname === "/agents.md") {
+        await q.ready;
+        res.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store" });
+        res.end(guideText(q.backends, q.port ?? q.store.config.port));
+        return;
+      }
       if (req.method === "GET" && url.pathname === "/health") return send(res, 200, { status: "ok", service: "quarry" });
       if (req.method === "GET" && uiDir) {
         const root = path.resolve(uiDir), file = path.join(root, path.normalize(url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname)));

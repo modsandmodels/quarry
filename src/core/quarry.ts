@@ -3,10 +3,15 @@ import path from "node:path";
 import { builtin } from "./backends/index.ts";
 import { loadManifests } from "./backends/manifest.ts";
 import { Engine, type Prepared } from "./engine.ts";
+import os from "node:os";
 import type { Autostart } from "./autostart.ts";
+import { Studio } from "./draw.ts";
+import { Gallery } from "./gallery.ts";
 import { isProfile } from "./loading.ts";
 import { findModelFiles, findProjector, inspect, keepKnown } from "./modelfile.ts";
-import { syncOpencode } from "./opencode.ts";
+import { type AgentId, agents, writeGuide } from "./agents.ts";
+import { Downloads } from "./downloads.ts";
+import { Hub } from "./hub.ts";
 import { reapOrphan } from "./process.ts";
 import { type SavedModel, Store } from "./store.ts";
 import { readSystem, type SystemInfo } from "./system.ts";
@@ -30,7 +35,11 @@ export class Quarry {
   models: Model[] = [];
   system: SystemInfo = { ram: { usedMiB: 0, totalMiB: 0, availableMiB: 0 }, gpus: [], engine: null };
   notices: string[] = [];
-  opencodeError: string | null = null;
+  /** Why an agent's settings could not be written, by agent. */
+  agentErrors: Partial<Record<AgentId | "guide", string>> = {};
+  agentsFound: Partial<Record<AgentId, boolean>> = {};
+  readonly hub: Hub;
+  readonly downloads: Downloads;
   private listeners = new Set<() => void>();
   private timer: NodeJS.Timeout | undefined;
   private reading: Promise<void> | null = null;
@@ -54,12 +63,18 @@ export class Quarry {
   private scanning: Promise<void> = Promise.resolve();
   /** Names given to scanned files. Kept while Quarry runs: a name in use never passes to another file. */
   private readonly names = new Map<string, string>();
+  /** Pictures made here. The desktop app points it at the system's own folder. */
+  readonly gallery = new Gallery(path.join(os.homedir(), "Pictures", "Quarry"));
+  readonly studio: Studio;
   /** The port in use, which a new setting changes only at the next start. */
   port: number | null = null;
 
   constructor(home: string, engineOptions: { loadTimeoutMs?: number; graceMs?: number } = {}) {
     this.home = home;
     this.store = new Store(home);
+    this.studio = new Studio(this, home);
+    this.hub = new Hub(home);
+    this.downloads = new Downloads(home, this.hub, () => this.changed(), () => this.refresh());
     this.loadsFile = path.join(home, "loads.json");
     this.engine = new Engine({
       ...engineOptions, pidFile: path.join(home, "engine.json"), onChange: () => { this.engineChanges++; this.changed(); },
@@ -78,12 +93,14 @@ export class Quarry {
       const loads = await fs.readFile(this.loadsFile, "utf8").then(JSON.parse).catch(() => null);
       if (loads && typeof loads === "object" && !Array.isArray(loads)) this.loads = loads;
       if (await reapOrphan(path.join(this.home, "engine.json"))) this.notices.push("Chiuso un motore rimasto acceso dalla sessione precedente.");
+      await this.hub.load();
       await this.refresh();
     } finally { this.markReady(); }
+    await this.downloads.start();
     this.timer = setInterval(() => void this.tick(), POLL_MS);
   }
 
-  async close(): Promise<void> { clearInterval(this.timer); await this.engine.close(); }
+  async close(): Promise<void> { clearInterval(this.timer); const drawing = this.studio.close(); await Promise.all([this.engine.close(), this.downloads.close()]); await drawing; }
 
   private async tick(): Promise<void> {
     const idle = this.store.config.idleMinutes, e = this.engine;
@@ -154,7 +171,7 @@ export class Quarry {
     keepKnown(entries.map((m) => m.path));
     this.models = models.filter((m): m is Model => m !== null).sort((a, b) => a.name.localeCompare(b.name));
     this.changed();
-    await this.syncOpencode().catch(() => {});
+    await this.syncAgents();
   }
 
   private async describe(m: SavedModel): Promise<Model | null> {
@@ -255,10 +272,17 @@ export class Quarry {
     await this.refresh();
   }
 
-  async syncOpencode(): Promise<void> {
-    if (!this.store.config.syncOpencode) return;
-    try { await syncOpencode(this.usable(), this.port ?? this.store.config.port); this.opencodeError = null; }
-    catch (e) { this.opencodeError = (e as Error).message; this.changed(); throw e; }
+  /** Tell the agents the user chose about the models they may see. A refusal is kept for the settings page. */
+  private async syncAgents(): Promise<void> {
+    const c = this.store.config, port = this.port ?? c.port, errors: typeof this.agentErrors = {};
+    const models = this.usable().filter((m) => m.kind === "text");
+    await Promise.all(agents.map(async (a) => {
+      this.agentsFound[a.id] = await a.found();
+      if (c.agents[a.id].on) await a.sync(models.filter((m) => !c.agents[a.id].except.includes(m.id)), port).catch((e) => { errors[a.id] = (e as Error).message; });
+    }));
+    if (c.agentGuide) await writeGuide(this.backends, port).catch((e) => { errors.guide = (e as Error).message; });
+    this.agentErrors = errors;
+    this.changed();
   }
 
   async exists(dir: string): Promise<boolean> { return fs.stat(dir).then((s) => s.isDirectory(), () => false); }
