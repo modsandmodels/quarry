@@ -8,13 +8,14 @@ import type { Backend, Model } from "./types.ts";
 import { contextOf, UserError } from "./types.ts";
 import { which, writeAtomic } from "./util.ts";
 
-export const AGENTS = ["opencode", "dsh", "pi"] as const;
+export const AGENTS = ["opencode", "dsh", "pi", "vibe"] as const;
 export type AgentId = (typeof AGENTS)[number];
 /** `except`: models kept out. New ones are in until somebody says otherwise. */
 export interface AgentSetting { on: boolean; except: string[] }
 
 const home = () => process.env.QUARRY_AGENTS_HOME ?? os.homedir();
 const dshDir = () => process.env.DSH_HOME ?? path.join(home(), ".dsh");
+const vibeDir = () => process.env.VIBE_HOME ?? path.join(home(), ".vibe");
 const piDir = () => process.env.PI_CODING_AGENT_DIR ?? path.join(home(), ".pi", "agent");
 const exists = (p: string) => fs.access(p).then(() => true, () => false);
 const output = (m: Model) => Math.min(32000, Math.floor(contextOf(m) / 4));
@@ -94,6 +95,34 @@ async function pi(provider: object | null): Promise<void> {
   await writeJson(file, text, conf, { ...conf, providers: provider ? { ...conf.providers, quarry: provider } : others });
 }
 
+/** Vibe reads every file in config.d, below the user's own config.toml, and never writes there: ours needs no merging. */
+const vibeFile = () => path.join(vibeDir(), "config.d", "quarry.toml");
+export function vibeText(models: Model[], port: number): string {
+  const s = JSON.stringify, alias = (m: Model) => s(`quarry/${m.id}`); // a JSON string is a TOML string too
+  return `# Written by Quarry: edits are lost. What you choose in config.toml wins over this file.
+active_model = ${alias(models[0]!)}
+
+[[providers]]
+name = "quarry"
+api_base = ${s(url(port))}
+api_key_env_var = ""
+${models.map((m) => `
+[[models]]
+name = ${s(m.id)}
+provider = "quarry"
+alias = ${alias(m)}
+display_name = ${s(m.name)}
+max_context_length = ${contextOf(m)}
+supports_images = ${Boolean(m.vision)}
+${m.backend === "basalt" ? 'thinking = "high"\n' : ""}`).join("")}`;
+}
+async function vibe(text: string | null): Promise<void> {
+  const file = vibeFile(), old = await fs.readFile(file, "utf8").catch((e) => { if (e.code === "ENOENT") return null; throw e; });
+  if (old !== null && !old.startsWith("# Written by Quarry")) throw new UserError(`${file} non è di Quarry: non lo modifico.`, 409);
+  if (text === null) { if (old !== null) { await fs.rm(file); await fs.rmdir(path.dirname(file)).catch(() => {}); } }
+  else if (text !== old) await writeAtomic(file, text);
+}
+
 export const agents: Agent[] = [
   { id: "opencode", name: "OpenCode", found: async () => (await exists(opencodeDir())) || Boolean(await which("opencode")), sync: syncOpencode, remove: removeFromOpencode },
   {
@@ -114,10 +143,16 @@ export const agents: Agent[] = [
       models: models.map((m) => ({ id: m.id, name: m.name, contextWindow: contextOf(m), maxTokens: output(m), input: input(m) })),
     } : null),
   },
+  {
+    id: "vibe", name: "Mistral Vibe", remove: () => vibe(null),
+    // uv puts programs in ~/.local/bin, which a desktop session may not have on its PATH.
+    found: async () => (await exists(vibeDir())) || Boolean(await which("vibe")) || exists(path.join(home(), ".local", "bin", process.platform === "win32" ? "vibe.exe" : "vibe")),
+    sync: (models, port) => vibe(models.length ? vibeText([...models].sort((a, b) => Number(/mistral|nemochonk|devstral/i.test(b.name)) - Number(/mistral|nemochonk|devstral/i.test(a.name))), port) : null),
+  },
 ];
 
 const MARK = "<!-- Written by Quarry";
-/** Where Claude Code looks, and the shared place read by Codex, OpenCode, dsh and pi. */
+/** Where Claude Code looks, and the shared place read by Codex, OpenCode, dsh, pi and Vibe. */
 async function guideFiles(): Promise<string[]> {
   const at = (d: string) => path.join(home(), d, "skills", "quarry", "SKILL.md");
   return [at(".agents"), ...(await exists(path.join(home(), ".claude")) ? [at(".claude")] : [])];

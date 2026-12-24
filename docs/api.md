@@ -53,7 +53,7 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `POST /api/models` | `{"path", "backend"}` |
 | `PATCH /api/models/ID` | `{"name", "backend", "options", "hidden"}` |
 | `DELETE /api/models/ID` | Removes it from the list. The file stays. |
-| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "agents", "agentGuide", "autostart", "port"}`. `agents` is `{"opencode": {"on", "except"}, "dsh": …, "pi": …}`, where `except` lists the models an agent does not see. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
+| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "agents", "agentGuide", "autostart", "port"}`. `agents` is `{"opencode": {"on", "except"}, "dsh": …, "pi": …, "vibe": …}`, where `except` lists the models an agent does not see. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
 
 ## Pictures and downloads
 

@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.2.0 - 2026-12-24
+
+- Mistral Vibe joins OpenCode, dsh and pi among the agents that can use Quarry's models.
+
 ## 1.1.0 - 2026-12-24
 
 - The page for downloading models has a list with authors, sorting and live search, and a full card for each model: details, versions, how each compares with this computer's memory, and the description.
