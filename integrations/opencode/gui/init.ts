@@ -1,6 +1,6 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
-import { gib, pill, rows, type Status } from "./format"
+import { eta, gib, pill, rows, type Status } from "./format"
 
 const PROVIDER = "quarry"
 
@@ -56,7 +56,7 @@ export default plugin.defineWindow((ctx) => {
     return ui.col({ gap: 12, pad: 12, w: "full" }, [
       ui.col({ gap: 2, w: "full" }, [
         ui.text(s.model.name, { weight: "semibold", truncate: true }),
-        ui.text(`${t(state)}${s.backend ? ` · ${s.backend.name}` : ""}`, { size: 12, color: "text-weak" }),
+        ui.text(`${t(state)}${s.status === "loading" && s.progress !== null ? ` ${Math.floor(s.progress * 100)}%` : ""}${eta(s) ? ` · ~${eta(s)}` : ""}${s.backend ? ` · ${s.backend.name}` : ""}`, { size: 12, color: "text-weak" }),
       ]),
       s.status === "loading" ? ui.progressBar({ value: s.progress ?? undefined, max: 1, indeterminate: s.progress === null, height: 4, label: t("loading") }) : null,
       s.error ? ui.text(s.error, { size: 12, color: "status-danger", wrap: true, selectable: true }) : null,

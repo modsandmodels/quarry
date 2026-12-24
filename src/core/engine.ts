@@ -1,5 +1,6 @@
-import type { Backend, Launch, Metrics, Model } from "./types.ts";
+import type { Backend, Health, Launch, Metrics, Model } from "./types.ts";
 import { NO_METRICS, UserError } from "./types.ts";
+import { LoadTracker, type LoadProfile, type LoadProgress } from "./loading.ts";
 import { EngineProcess } from "./process.ts";
 import { freePort, sleep } from "./util.ts";
 
@@ -9,6 +10,8 @@ export interface EngineState {
   model: string | null;
   backend: string | null;
   progress: number | null;
+  /** While loading: phase, weights in place and estimated time left, refreshed every second. */
+  load: LoadProgress | null;
   error: string | null;
   /** Something the user should know about the loaded model. */
   warning: string | null;
@@ -27,6 +30,8 @@ export interface EngineDeps {
   checkMemory(p: Prepared): Promise<string | null>;
   pidFile: string;
   onChange(): void;
+  lastLoad?(model: Model): LoadProfile | undefined;
+  saveLoad?(model: Model, profile: LoadProfile): void;
   loadTimeoutMs?: number;
   graceMs?: number;
 }
@@ -39,7 +44,7 @@ interface Running { prepared: Prepared; process: EngineProcess; baseUrl: string;
  * another model waits for the running requests, then swaps. A steady stream for one model cannot starve another.
  */
 export class Engine {
-  state: EngineState = { status: "idle", model: null, backend: null, progress: null, error: null, warning: null, since: Date.now(), inFlight: 0, waiting: 0 };
+  state: EngineState = { status: "idle", model: null, backend: null, progress: null, load: null, error: null, warning: null, since: Date.now(), inFlight: 0, waiting: 0 };
   metrics: Metrics = NO_METRICS;
   readonly logs: string[] = [];
   lastUsed = Date.now();
@@ -136,7 +141,11 @@ export class Engine {
     this.metrics = NO_METRICS;
     this.logs.length = 0;
     const abort = this.abortLoad = new AbortController();
-    this.set({ status: "loading", model: model.id, backend: backend.id, progress: null, error: null, warning: null });
+    const tracker = new LoadTracker(Date.now(), this.deps.lastLoad?.(model));
+    const publish = () => { const load = tracker.snapshot(Date.now()); this.set({ load, progress: load.progress }); };
+    this.set({ status: "loading", model: model.id, backend: backend.id, progress: null, load: tracker.snapshot(Date.now()), error: null, warning: null });
+    const tick = setInterval(publish, 1000);
+    const watch = new AbortController();
     let proc: EngineProcess | null = null;
     try {
       const warning = await this.deps.checkMemory(prepared);
@@ -146,24 +155,27 @@ export class Engine {
       const p = proc = new EngineProcess(launch, port, this.deps.pidFile, (l) => this.log(l));
       const r: Running = this.running = { prepared, process: p, baseUrl: `http://127.0.0.1:${port}`, dead: new AbortController() };
       void p.exited.then(() => this.onExit(r));
+      void backend.watchLoad?.(r.baseUrl, watch.signal, (v) => tracker.sample(Date.now(), v)).catch(() => {});
       const deadline = Date.now() + (this.deps.loadTimeoutMs ?? 30 * 60_000);
       for (;;) {
         if (abort.signal.aborted) throw new UserError("Caricamento annullato.", 503);
         if (p.exitText) throw new UserError(`${backend.name} non ha caricato ${model.name}: ${p.exitText}.${this.lastError()}`, 503);
-        const h = await backend.health(r.baseUrl).catch(() => ({ ready: false, progress: undefined }));
+        const h = await backend.health(r.baseUrl).catch((): Health => ({ ready: false }));
         if (h.ready && !p.exitText && !abort.signal.aborted) break;
-        if (h.progress !== undefined && h.progress !== this.state.progress) this.set({ progress: h.progress });
+        tracker.sample(Date.now(), h.progress, h.loadedGiB);
         if (Date.now() > deadline) throw new UserError(`${model.name} non è pronto dopo troppo tempo.`, 504);
         await sleep(150);
       }
-      this.set({ status: "ready", progress: null, warning });
+      const profile = tracker.finish(Date.now());
+      if (profile) this.deps.saveLoad?.(model, profile);
+      this.set({ status: "ready", progress: null, load: null, warning });
       this.lastUsed = Date.now();
     } catch (e) {
       this.running = null;
       await proc?.stop(this.deps.graceMs);
-      this.set({ status: abort.signal.aborted ? "idle" : "error", model: abort.signal.aborted ? null : model.id, progress: null, error: abort.signal.aborted ? null : (e as Error).message });
+      this.set({ status: abort.signal.aborted ? "idle" : "error", model: abort.signal.aborted ? null : model.id, progress: null, load: null, error: abort.signal.aborted ? null : (e as Error).message });
       throw e;
-    } finally { this.abortLoad = null; }
+    } finally { clearInterval(tick); watch.abort(); this.abortLoad = null; }
   }
 
   /** The engine's own words about a failure, when it said any. */

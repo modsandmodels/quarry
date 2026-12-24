@@ -12,6 +12,8 @@ export interface OptionSpec {
   min?: number;
   max?: number;
   help?: string;
+  /** Shown at once. Everything else waits under "Avanzate". */
+  basic?: boolean;
 }
 
 export interface Model {
@@ -32,7 +34,7 @@ export interface Model {
 }
 
 /** Used when neither the user nor the file asks for less: a model's full context can need more memory than its weights. */
-const DEFAULT_CONTEXT = 65_536;
+export const DEFAULT_CONTEXT = 65_536;
 
 /** The context the engine is started with, and the one clients are told. */
 export const contextOf = (m: Model): number => Number(m.options.context) || Math.min(m.contextLength ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT);
@@ -82,6 +84,7 @@ export interface Health {
   ready: boolean;
   /** 0..1 when the engine reports load progress. */
   progress?: number;
+  loadedGiB?: number;
 }
 
 export interface Backend {
@@ -101,6 +104,8 @@ export interface Backend {
   detect(configuredPath?: string): Promise<Detection>;
   launch(ctx: LaunchContext): Launch;
   health(baseUrl: string): Promise<Health>;
+  /** For engines that push their load progress instead of answering `health` with it. Runs until aborted. */
+  watchLoad?(baseUrl: string, signal: AbortSignal, onProgress: (progress: number) => void): Promise<void>;
   readMetrics?(baseUrl: string): Promise<Partial<Metrics>>;
 }
 

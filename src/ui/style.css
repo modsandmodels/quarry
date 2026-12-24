@@ -29,13 +29,14 @@ button.quiet{border-color:transparent;background:none;color:var(--dim)}button.qu
 .list{border-top:1px solid var(--line)}.list>.row{border-bottom:1px solid var(--line);padding:12px 0}
 .notice{border-left:3px solid var(--warn);background:var(--panel);padding:8px 14px;margin-bottom:12px}
 .empty{padding:40px 0;max-width:460px}
-.load{height:3px;background:var(--fill);margin-top:16px;overflow:hidden}.load i{display:block;height:100%;background:var(--accent)}
+.load{height:6px;border-radius:3px;background:var(--fill);margin-top:16px;overflow:hidden}.load i{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width 1s linear}.loadinfo{margin-top:8px;font-variant-numeric:tabular-nums}
 .load.unknown i{width:30%;animation:slide 1.4s infinite ease-in-out}@keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
-@media(prefers-reduced-motion:reduce){.load.unknown i{animation:none;width:100%;opacity:.5}}
+@media(prefers-reduced-motion:reduce){.load i{transition:none}.load.unknown i{animation:none;width:100%;opacity:.5}}
 pre{font:12px/1.55 ui-monospace,"Cascadia Mono",monospace;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:46vh;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
 input,select,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:6px 10px;width:100%}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 label{display:grid;gap:4px;align-content:start}.form{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px;margin:16px 0}.wide{grid-column:1/-1}
+details{margin:16px 0}summary{cursor:pointer;color:var(--dim);width:fit-content;border-radius:4px}summary:hover{color:var(--text)}
 dialog{width:min(720px,92vw);max-height:88vh;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:inherit;padding:24px}dialog::backdrop{background:#0008}
 #toast{position:fixed;bottom:20px;left:50%;translate:-50% 0;background:var(--text);color:var(--bg);border-radius:8px;padding:10px 16px;max-width:min(620px,90vw);visibility:hidden}#toast.on{visibility:visible}
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-top:16px}.gallery img{width:100%;border-radius:8px;display:block}

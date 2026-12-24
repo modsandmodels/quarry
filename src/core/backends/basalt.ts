@@ -1,6 +1,6 @@
 import type { Backend } from "../types.ts";
 import { splitArgs } from "../util.ts";
-import { CONTEXT, EXTRA, findBinary, healthStatus, tieredMetrics } from "./shared.ts";
+import { CONTEXT, EXTRA, findBinary, tieredHealth, tieredMetrics } from "./shared.ts";
 
 export const basalt: Backend = {
   id: "basalt", name: "Basalt", kind: "text", locate: "folder", overflowsToDisk: true,
@@ -10,7 +10,7 @@ export const basalt: Backend = {
   options: [
     CONTEXT,
     { key: "gpu", label: "GPU", type: "text", default: "0" },
-    { key: "kv", label: "Precisione KV", type: "select", default: "auto", choices: ["auto", "int8", "fp8", "nvfp4"] },
+    { key: "kv", label: "KV", type: "select", default: "auto", choices: ["auto", "int8", "fp8", "nvfp4"], basic: true },
     { key: "pleIo", label: "Tabelle PLE", type: "select", default: "auto", choices: ["auto", "ram", "direct"], help: "Solo per i modelli che le hanno." },
     { key: "vision", label: "Visione", type: "select", default: "off", choices: ["off", "dynamic", "cpu"] },
     { key: "spec", label: "Token speculativi", type: "number", default: -1, min: -1, max: 64, help: "-1 lascia decidere a Basalt, 0 disattiva." },
@@ -32,6 +32,6 @@ export const basalt: Backend = {
     if (Number(o.ramReserveMiB) > 0) args.push("--ram-reserve-mib", String(o.ramReserveMiB));
     return { command: binary, args: [...args, ...splitArgs(String(o.extraArgs))] };
   },
-  health: healthStatus,
+  health: tieredHealth,
   readMetrics: tieredMetrics,
 };

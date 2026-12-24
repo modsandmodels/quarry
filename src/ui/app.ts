@@ -1,5 +1,5 @@
 import type { snapshot } from "../core/server.ts";
-import { contextOf, type MetricName, type Model, type OptionSpec } from "../core/types.ts";
+import { contextOf, DEFAULT_CONTEXT, type MetricName, type Model, type OptionSpec } from "../core/types.ts";
 
 type State = ReturnType<typeof snapshot>;
 type Bridge = { pick(kind: "file" | "folder"): Promise<string | null> };
@@ -57,12 +57,29 @@ function stat(label: string, metric: MetricName | null, value: number | null, fo
   return `<div><dt>${label}</dt>${value === null ? `<dd class="none">${none}</dd>` : `<dd>${format(value)}</dd>`}</div>`;
 }
 
+const time = (ms: number) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`; };
+
+/** The bar is updated in place so that it glides between one second and the next. */
+function loading(name: string, backend?: string) {
+  const l = state!.engine.load, p = l?.progress ?? null;
+  put("hero", `<div class="row"><div class="grow"><h1>${name}</h1><p class="dim" id="loadPhase"></p></div>${button("unload", "", "Annulla")}</div>
+    <div class="load" id="loadBar" role="progressbar" aria-label="Caricamento del modello" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+    <div class="row loadinfo"><strong class="grow" id="loadPercent"></strong><span class="dim" id="loadEta"></span></div>`);
+  const phase = { starting: `Preparo il caricamento con ${backend}`, weights: "Carico i pesi", finishing: "Ultimi passaggi" }[l?.phase ?? "starting"];
+  $("loadPhase").textContent = `${phase}${l?.loadedGiB ? ` · ${n(l.loadedGiB, 1)} GiB` : ""}`;
+  $("loadPercent").textContent = p === null ? "" : `${Math.floor(p * 100)}%`;
+  $("loadEta").textContent = !l ? "" : l.etaMs !== null ? `circa ${time(l.etaMs)} rimanenti` : l.phase === "finishing" ? "quasi pronto" : `${time(l.elapsedMs)} trascorsi · stima in corso`;
+  const bar = $("loadBar");
+  bar.classList.toggle("unknown", p === null);
+  bar.firstElementChild!.setAttribute("style", p === null ? "" : `width:${(p * 100).toFixed(1)}%`);
+  if (p === null) bar.removeAttribute("aria-valuenow"); else bar.setAttribute("aria-valuenow", String(Math.floor(p * 100)));
+}
+
 function hero() {
   const s = state!, e = s.engine, m = s.models.find((x) => x.id === e.model), b = backendOf(e.backend);
   const name = esc(m?.name ?? e.model);
   if (e.status === "idle") return put("hero", `<h1>Nessun modello caricato</h1><p class="dim">Caricane uno qui sotto, oppure sceglilo in OpenCode: si carica al primo messaggio.</p>`);
-  if (e.status === "loading") return put("hero", `<div class="row"><div class="grow"><h1>${name}</h1><p class="dim">Caricamento con ${esc(b?.name)}${e.progress === null ? "" : ` · ${n(e.progress * 100)}%`}</p></div>${button("unload", "", "Annulla")}</div>
-    <div class="load ${e.progress === null ? "unknown" : ""}"><i ${e.progress === null ? "" : `style="width:${e.progress * 100}%"`}></i></div>`);
+  if (e.status === "loading") return loading(name, b?.name);
   if (e.status === "stopping") return put("hero", `<h1>Scaricamento in corso</h1><p class="dim">Libero la memoria del modello precedente.</p>`);
   if (e.status === "error") return put("hero", `<div class="row"><div class="grow"><h1>${name} non è attivo</h1><p class="bad">${esc(e.error)}</p></div><div class="actions">${button("tab", "activity", "Vedi il log")}${m ? button("load", m.id, "Riprova", "primary") : ""}</div></div>`);
   const x = s.metrics, busy = e.inFlight > 0;
@@ -159,12 +176,18 @@ function askPath(kind: "file" | "folder", title: string): Promise<string | null>
   });
 }
 
-function field(o: OptionSpec, value: unknown) {
+function field(o: OptionSpec, m: Model) {
+  const value = m.options[o.key];
   const a = `name="${esc(o.key)}"`;
   const input = o.type === "select" ? `<select ${a}>${o.choices!.map((c) => `<option ${c === value ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`
     : o.type === "switch" ? `<input type="checkbox" ${a} ${value ? "checked" : ""}>`
     : o.type === "number" ? `<input type="number" step="any" ${a} value="${esc(value)}" ${o.min === undefined ? "" : `min="${o.min}"`} ${o.max === undefined ? "" : `max="${o.max}"`} required>`
     : `<input ${a} value="${esc(value)}" spellcheck="false">`;
+  if (o.key === "context") {
+    const max = m.contextLength, auto = Math.min(max ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT);
+    return `<label>${esc(o.label)}<input type="number" ${a} value="${esc(value)}" min="0" max="${o.max}" step="1" list="contexts" required><span class="dim small">Token. 0 = automatico (${n(auto / 1024)}K)${max ? `, massimo ${n(max / 1024)}K` : ""}.</span>
+      <datalist id="contexts">${[8, 16, 32, 64, 128, 256, 512, 1024].filter((k) => !max || k * 1024 <= max).map((k) => `<option value="${k * 1024}">${k}K</option>`).join("")}</datalist></label>`;
+  }
   return `<label class="${o.key === "extraArgs" ? "wide" : ""}">${esc(o.label)}${input}${o.help ? `<span class="dim small">${esc(o.help)}</span>` : ""}</label>`;
 }
 
@@ -172,16 +195,20 @@ function edit(id: string) {
   const m = state!.models.find((x) => x.id === id);
   if (!m) return;
   const d = $<HTMLDialogElement>("dialog"), b = backendOf(m.backend);
+  const options = b?.options ?? [], basic = options.filter((o) => o.basic);
   const choices = state!.backends.filter((x) => x.kind === m.kind);
   d.onclose = null;
-  d.innerHTML = `<form><h1>${esc(m.name)}</h1><p class="dim small" style="overflow-wrap:anywhere">${esc(m.path)}</p><div class="form"><label>Nome<input name=":name" value="${esc(m.name)}" required></label><label>Backend<select name=":backend">${choices.map((c) => `<option value="${esc(c.id)}" ${c.id === m.backend ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>${(b?.options ?? []).map((o) => field(o, m.options[o.key])).join("")}</div>
+  d.innerHTML = `<form><h1>${esc(m.name)}</h1><p class="dim small" style="overflow-wrap:anywhere">${esc(m.path)}</p>${basic.length ? `<div class="form">${basic.map((o) => field(o, m)).join("")}</div>` : ""}
+  <details><summary>Avanzate</summary><div class="form"><label>Nome<input name=":name" value="${esc(m.name)}" required></label><label>Backend<select name=":backend">${choices.map((c) => `<option value="${esc(c.id)}" ${c.id === m.backend ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>${options.filter((o) => !o.basic).map((o) => field(o, m)).join("")}</div></details>
   <p class="bad" id="formError" role="alert"></p><div class="row"><button class="primary">Salva</button><button type="button" data-act="close">Annulla</button><span class="grow"></span>${button("remove", m.id, "Togli dall'elenco", "quiet", 'type="button"')}</div><p class="dim small" style="margin-top:12px">Le modifiche valgono dal prossimo caricamento. Il file del modello non viene toccato.</p></form>`;
   const form = d.querySelector("form")!;
+  // The browser cannot point at a wrong value inside a closed section.
+  form.addEventListener("invalid", () => { form.querySelector("details")!.open = true; }, true);
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const data = new FormData(form), backend = data.get(":backend") as string, options: Record<string, unknown> = {};
     if (backend === m.backend) for (const o of b?.options ?? []) options[o.key] = o.type === "switch" ? data.has(o.key) : o.type === "number" ? Number(data.get(o.key)) : data.get(o.key);
-    try { apply(await call("PATCH", `/api/models/${encodeURIComponent(id)}`, { name: data.get(":name"), backend, options })); d.close(); if (backend !== m.backend) edit(id); }
+    try { apply(await call("PATCH", `/api/models/${encodeURIComponent(id)}`, { name: data.get(":name"), backend, options })); d.close(); if (backend !== m.backend) { edit(id); d.querySelector("details")!.open = true; } }
     catch (e) { $("formError").textContent = (e as Error).message; }
   };
   if (!d.open) d.showModal();

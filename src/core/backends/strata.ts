@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Backend } from "../types.ts";
 import { isWindows, splitArgs } from "../util.ts";
-import { EXTRA, exists, healthStatus, tieredMetrics } from "./shared.ts";
+import { EXTRA, exists, tieredHealth, tieredMetrics } from "./shared.ts";
 
 const PYTHON = isWindows ? "terminal/.venv/Scripts/python.exe" : "terminal/.venv/bin/python";
 const SERVER = "terminal/serve/server.py";
@@ -24,6 +24,6 @@ export const strata: Backend = {
     command: path.join(root, PYTHON), cwd: root,
     args: [path.join(root, SERVER), "--engine", "strata", "--config", model.path, "--port", String(port), ...splitArgs(String(options.extraArgs))],
   }),
-  health: healthStatus,
+  health: tieredHealth,
   readMetrics: tieredMetrics,
 };

@@ -19,7 +19,7 @@ Put a file in the `backends` folder of the Quarry settings (`~/.config/quarry/ba
   "versionArgs": ["--version"],
   "extensions": [".gguf"],
   "args": ["--model", "{model}", "--alias", "{id}", "--port", "{port}", "--ctx", "{context}", "--kv", "{kv}"],
-  "options": [{ "key": "kv", "label": "KV", "type": "select", "default": "int8", "choices": ["int8", "fp16"] }],
+  "options": [{ "key": "kv", "label": "KV", "type": "select", "default": "int8", "choices": ["int8", "fp16"], "basic": true }],
   "health": "/health",
   "metrics": "timings",
   "overflowsToDisk": false
@@ -30,7 +30,7 @@ Put a file in the `backends` folder of the Quarry settings (`~/.config/quarry/ba
 | --- | --- |
 | `executable` | Its name, without `.exe`. Looked up in the chosen folder, its `bin` and `build/bin`, then `PATH`. |
 | `args` | `{model}`, `{id}`, `{port}` and any option key are filled in. `{port}` is required. No shell is involved. |
-| `options` | Shown in the model's options. Types: `number`, `text`, `select`, `switch`, `path`. |
+| `options` | Shown in the model's options, under **Avanzate** unless `"basic": true`. Types: `number`, `text`, `select`, `switch`, `path`. |
 | `health` | A path that answers 200 once the model is ready. Without it, `/health` is read and `loaded: false` or `loading: true` mean not yet. |
 | `metrics` | `timings` for a llama.cpp style `timings` object in replies, `tiered` for the JSON `/metrics` of Basalt and Strata. Leave it out for none. |
 | `overflowsToDisk` | `true` if it can run a model larger than free memory. Otherwise Quarry refuses to load one. |

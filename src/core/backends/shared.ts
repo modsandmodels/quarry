@@ -5,7 +5,7 @@ import { getJson, isExecutable, isWindows, num, run, which } from "../util.ts";
 
 export const exe = (name: string) => (isWindows ? `${name}.exe` : name);
 
-export const CONTEXT: OptionSpec = { key: "context", label: "Contesto", type: "number", default: 0, min: 0, max: 4_194_304, help: "Token massimi. 0 usa quello del modello, fino a 64K." };
+export const CONTEXT: OptionSpec = { key: "context", label: "Contesto", type: "number", default: 0, min: 0, max: 4_194_304, basic: true };
 export const EXTRA: OptionSpec = { key: "extraArgs", label: "Argomenti extra", type: "text", default: "", help: "Aggiunti alla riga di comando del motore." };
 
 /** Find an executable: the configured path (file or folder), then PATH. */
@@ -28,6 +28,14 @@ export async function healthStatus(baseUrl: string): Promise<Health> {
   const j: any = await r.json().catch(() => ({}));
   const percent = num(j.percent);
   return { ready: r.ok && j.loaded !== false && !j.loading, progress: percent === null ? undefined : percent / 100 };
+}
+
+/** Basalt and Strata: /v1/status also says how many GiB are in place. */
+export async function tieredHealth(baseUrl: string): Promise<Health> {
+  const h = await healthStatus(baseUrl);
+  if (h.ready || h.progress === undefined) return h;
+  const load = await getJson(`${baseUrl}/v1/status`).then((s) => s.load, () => null);
+  return { ...h, loadedGiB: num(load?.gib) ?? undefined };
 }
 
 const ratio = (a: number | null, b: number | null) => (a === null || !b ? null : a / b);

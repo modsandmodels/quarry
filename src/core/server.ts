@@ -74,7 +74,7 @@ export function snapshot(q: Quarry) {
 export function status(q: Quarry) {
   const s = q.engine.state, m = q.models.find((x) => x.id === s.model), b = s.backend ? q.backend(s.backend) : undefined;
   return {
-    version: 1, status: s.status, progress: s.progress, error: s.error, warning: s.warning, inFlight: s.inFlight, waiting: s.waiting,
+    version: 1, status: s.status, progress: s.progress, load: s.load, error: s.error, warning: s.warning, inFlight: s.inFlight, waiting: s.waiting,
     model: s.model && { id: s.model, name: m?.name ?? s.model, moe: m?.moe ?? null },
     backend: b ? { id: b.id, name: b.name, metrics: b.metrics } : null,
     metrics: q.engine.metrics, system: q.system,

@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Backend, OptionSpec } from "../types.ts";
 import { UserError } from "../types.ts";
 import { splitArgs } from "../util.ts";
-import { CONTEXT, EXTRA, findBinary, healthStatus, tieredMetrics } from "./shared.ts";
+import { CONTEXT, EXTRA, findBinary, healthStatus, tieredHealth, tieredMetrics } from "./shared.ts";
 
 const TYPES = ["number", "text", "select", "switch", "path"];
 
@@ -33,7 +33,7 @@ export function fromManifest(m: any, file: string): Backend {
     },
     health: typeof m.health === "string"
       ? async (base) => ({ ready: await fetch(base + m.health, { signal: AbortSignal.timeout(1500) }).then((r) => r.ok, () => false) })
-      : healthStatus,
+      : tiered ? tieredHealth : healthStatus,
     readMetrics: tiered ? tieredMetrics : undefined,
   };
 }

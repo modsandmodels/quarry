@@ -3,6 +3,7 @@ import path from "node:path";
 import { builtin } from "./backends/index.ts";
 import { loadManifests } from "./backends/manifest.ts";
 import { Engine, type Prepared } from "./engine.ts";
+import { isProfile } from "./loading.ts";
 import { findModelFiles, findProjector, inspect } from "./modelfile.ts";
 import { syncOpencode } from "./opencode.ts";
 import { reapOrphan } from "./process.ts";
@@ -10,8 +11,11 @@ import { type SavedModel, Store } from "./store.ts";
 import { readSystem, type SystemInfo } from "./system.ts";
 import type { Backend, Detection, Model, Options } from "./types.ts";
 import { contextOf, UserError } from "./types.ts";
+import { writeAtomic } from "./util.ts";
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "modello";
+/** Another file or engine under the same name is another load. */
+const loadKey = (m: Model) => `${m.id}|${m.backend}|${m.sizeBytes}`;
 /** Diffusion networks ship as GGUF too, but are not language models. */
 const NOT_LANGUAGE = /qwen_?image|flux|sd3|sdxl|unet|wan|vae|clip|t5encoder/i;
 
@@ -28,6 +32,9 @@ export class Quarry {
   private listeners = new Set<() => void>();
   private timer: NodeJS.Timeout | undefined;
   private polling = false;
+  /** How long each model took last time, for the estimates. */
+  private loads: Record<string, unknown> = {};
+  private readonly loadsFile: string;
 
   private markReady!: () => void;
   /** Settled once the first scan is done. Requests that arrive earlier wait for it. */
@@ -36,8 +43,11 @@ export class Quarry {
   constructor(home: string, engineOptions: { loadTimeoutMs?: number; graceMs?: number } = {}) {
     this.home = home;
     this.store = new Store(home);
+    this.loadsFile = path.join(home, "loads.json");
     this.engine = new Engine({
       ...engineOptions, pidFile: path.join(home, "engine.json"), onChange: () => this.changed(),
+      lastLoad: (m) => { const p = this.loads[loadKey(m)]; return isProfile(p) ? p : undefined; },
+      saveLoad: (m, p) => { this.loads[loadKey(m)] = p; void writeAtomic(this.loadsFile, JSON.stringify(this.loads)).catch(() => {}); },
       prepare: (id) => this.prepare(id), checkMemory: (p) => this.checkMemory(p),
     });
   }
@@ -48,6 +58,8 @@ export class Quarry {
   async start(): Promise<void> {
     try {
       await this.store.load();
+      const loads = await fs.readFile(this.loadsFile, "utf8").then(JSON.parse).catch(() => null);
+      if (loads && typeof loads === "object" && !Array.isArray(loads)) this.loads = loads;
       if (await reapOrphan(path.join(this.home, "engine.json"))) this.notices.push("Chiuso un motore rimasto acceso dalla sessione precedente.");
       await this.refresh();
       await this.poll();

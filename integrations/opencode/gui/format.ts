@@ -2,6 +2,7 @@
 export type Status = {
   status: "idle" | "loading" | "ready" | "stopping" | "error"
   progress: number | null
+  load?: { phase: string; progress: number | null; etaMs: number | null } | null
   error: string | null
   warning: string | null
   inFlight: number
@@ -44,8 +45,18 @@ export function rows(s: Status, t: T): Row[] {
   return out
 }
 
+/** Quarry's estimate of the time left, when it has one. */
+export function eta(s: Status): string | null {
+  if (!s.load || typeof s.load.etaMs !== "number") return null
+  const sec = Math.max(1, Math.round(s.load.etaMs / 1000))
+  return sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)} min ${sec % 60} s`
+}
+
 export function pill(s: Status, t: T): string {
-  if (s.status === "loading") return s.progress === null ? t("loading") : `${t("loading")} ${Math.round(s.progress * 100)}%`
+  if (s.status === "loading") {
+    const left = eta(s)
+    return [s.progress === null ? t("loading") : `${t("loading")} ${Math.floor(s.progress * 100)}%`, ...(left ? [`~${left}`] : [])].join(" · ")
+  }
   if (s.status !== "ready") return t(s.status)
   const [, decode, hit] = rows(s, t)
   const parts = [decode, hit].filter((r) => r && r.known).map((r) => r!.value)

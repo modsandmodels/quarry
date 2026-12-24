@@ -109,6 +109,9 @@ test("ogni backend integrato avvia con le proprie opzioni predefinite", () => {
     assert.ok(l.args.includes("4321") && l.args.includes("/m/file"), b.id);
     assert.ok(!l.args.some((a) => a === "" || a.includes("undefined")), b.id);
   }
+  // Kept minimal on purpose: context and KV in view, the rest under "Avanzate".
+  const shown = (id: string) => builtin.find((b) => b.id === id)!.options.filter((o) => o.basic).map((o) => o.key);
+  assert.deepEqual([shown("basalt"), shown("llama.cpp"), shown("strata")], [["context", "kv"], ["context", "kv"], []]);
   assert.deepEqual(splitArgs(`a "b c" 'd e' ""`), ["a", "b c", "d e", ""]);
 });
 

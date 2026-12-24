@@ -40,6 +40,7 @@ npm install-scripts approve electron esbuild   # npm 12 and newer
 npm test
 npm start
 npm run dist:linux    # AppImage and tar.gz in release/
+scripts/install-linux.sh   # menu entry and icon for the AppImage
 npm run dist:win      # installer and zip; on Linux this needs Wine
 ```
 

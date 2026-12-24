@@ -48,7 +48,7 @@
         "tar.gz"
       ],
       "category": "Development",
-      "icon": "assets/icon.png",
+      "icon": "assets/icons",
       "executableName": "quarry"
     },
     "win": {

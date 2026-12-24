@@ -27,7 +27,7 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 
 ```json
 {
-  "version": 1, "status": "ready", "progress": null, "error": null, "warning": null, "inFlight": 0, "waiting": 0,
+  "version": 1, "status": "ready", "progress": null, "load": null, "error": null, "warning": null, "inFlight": 0, "waiting": 0,
   "model": { "id": "qwen4", "name": "Qwen4 35B", "moe": true },
   "backend": { "id": "basalt", "name": "Basalt", "metrics": ["promptTps", "decodeTps", "expertHit"] },
   "metrics": { "at": 1798119376000, "promptTps": 316, "decodeTps": 121.4, "expertHit": 0.645, "expertSsd": null },
@@ -36,6 +36,7 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 ```
 
 - `status`: `idle`, `loading`, `ready`, `stopping` or `error`.
+- `load`: while loading, `{"phase", "progress", "loadedGiB", "elapsedMs", "etaMs"}`, refreshed every second. `phase` is `starting`, `weights` or `finishing`. `progress` (0 to 1) is what the engine says it has placed, and stays `null` if it does not say. `etaMs` is an estimate from the speed of this load and the previous load of the same model, or `null` when neither is known.
 - `metrics` describe the last finished reply. `null` means not measured. `backend.metrics` lists what the engine can report at all.
 - `promptTps` counts only tokens that were read, not those reused from the cache. Shares go from 0 to 1.
 - `expertHit` is the share of expert lookups found in VRAM.
