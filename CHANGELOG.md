@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.3.0 - 2026-12-24
+
+- Mistral Vibe is no longer among the agents. Settings saved with it still open. If it was on, delete `~/.vibe/config.d/quarry.toml`.
+
 ## 1.2.0 - 2026-12-24
 
 - Mistral Vibe joins OpenCode, dsh and pi among the agents that can use Quarry's models.

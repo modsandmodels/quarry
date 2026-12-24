@@ -6,7 +6,7 @@ Run and switch local language models from one small desktop app, with any engine
 - **Bring your own engine.** [llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt), [Strata](https://github.com/Niko1221/Strata) and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) are optional. A new one is [one JSON file](docs/backends.md).
 - **Measured numbers only.** Prompt and decode speed, expert hits, VRAM and RAM come from the engine and the system. What an engine does not report is shown as not available.
 - **Download from Hugging Face.** Search, choose a version, pause and resume. Every file is checked against its SHA-256.
-- **Coding agents.** One table decides which models OpenCode, [dsh](https://github.com/deepseek-ai/deepseek-harness), [pi](https://github.com/earendil-works/pi) and [Vibe](https://github.com/mistralai/mistral-vibe) see. An optional [skill](docs/api.md#pictures-and-downloads) teaches agents to manage Quarry themselves.
+- **Coding agents.** One table decides which models OpenCode, [dsh](https://github.com/deepseek-ai/deepseek-harness) and [pi](https://github.com/earendil-works/pi) see. An optional [skill](docs/api.md#pictures-and-downloads) teaches agents to manage Quarry themselves.
 - **Images.** Progress with a time estimate, and a gallery.
 - **OpenCode built in.** Your models appear in [OpenCode](docs/opencode.md), with live metrics in OpenCode Desktop.
 

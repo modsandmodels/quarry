@@ -40,8 +40,8 @@ test("dsh: cambia solo il provider di Quarry, commenti e forma restano", () => {
 
 test("agenti: ciascuno vede i modelli scelti, spegnere toglie solo Quarry, un rifiuto si dice", async (t) => {
   const home = await tempHome(t), env = { ...process.env };
-  t.after(() => { for (const k of ["QUARRY_AGENTS_HOME", "QUARRY_OPENCODE_DIR", "DSH_HOME", "PI_CODING_AGENT_DIR", "VIBE_HOME"]) if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; });
-  delete process.env.DSH_HOME; delete process.env.PI_CODING_AGENT_DIR; delete process.env.VIBE_HOME;
+  t.after(() => { for (const k of ["QUARRY_AGENTS_HOME", "QUARRY_OPENCODE_DIR", "DSH_HOME", "PI_CODING_AGENT_DIR"]) if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; });
+  delete process.env.DSH_HOME; delete process.env.PI_CODING_AGENT_DIR;
   process.env.QUARRY_AGENTS_HOME = home; process.env.QUARRY_OPENCODE_DIR = path.join(home, "oc");
   const dsh = path.join(home, ".dsh", "profiles", "web", "cordis.patch.yml"), pi = path.join(home, ".pi", "agent", "models.json"), oc = path.join(home, "oc", "opencode.json");
   for (const f of [dsh, pi, oc]) await fs.mkdir(path.dirname(f), { recursive: true });
@@ -49,7 +49,7 @@ test("agenti: ciascuno vede i modelli scelti, spegnere toglie solo Quarry, un ri
   await fs.writeFile(pi, JSON.stringify({ providers: { ollama: { baseUrl: "x" } } }));
   const s = await studio(t, { a: {}, b: {} }), set = (agents: object) => s.call("/api/settings", { agents }, "PATCH");
   const r = await set({ opencode: { on: true, except: ["b"] }, dsh: { on: true, except: ["a"] }, pi: { on: true } });
-  assert.deepEqual(r.json.agents.filter((a: any) => a.id !== "vibe").map((a: any) => [a.id, a.found, a.on, a.error]), [["opencode", true, true, null], ["dsh", true, true, null], ["pi", true, true, null]]);
+  assert.deepEqual(r.json.agents.map((a: any) => [a.id, a.found, a.on, a.error]), [["opencode", true, true, null], ["dsh", true, true, null], ["pi", true, true, null]]);
   const seen = async () => [Object.keys(JSON.parse(await fs.readFile(oc, "utf8")).providers?.quarry?.models ?? {}), (parse(await fs.readFile(dsh, "utf8"))[0].config.providers.quarry?.models ?? []).map((m: any) => m.id), (JSON.parse(await fs.readFile(pi, "utf8")).providers.quarry?.models ?? []).map((m: any) => m.id)];
   assert.deepEqual(await seen(), [["a"], ["b"], ["a", "b"]]);
   // A new model joins by itself.
@@ -64,27 +64,6 @@ test("agenti: ciascuno vede i modelli scelti, spegnere toglie solo Quarry, un ri
   const no = await set({ pi: { on: true } });
   assert.deepEqual([no.status, s.q.store.config.agents.pi.on, await fs.readFile(pi, "utf8")], [409, false, "{ // appunti\n}"]);
   for (const bad of [{ altro: { on: true } }, { dsh: { on: "sì" } }, { dsh: { except: "a" } }, []]) assert.equal((await set(bad)).status, 400);
-});
-
-test("Vibe: un file solo di Quarry, accanto alle impostazioni dell'utente", async (t) => {
-  const home = await tempHome(t), old = process.env.VIBE_HOME;
-  t.after(() => { if (old === undefined) delete process.env.VIBE_HOME; else process.env.VIBE_HOME = old; });
-  process.env.VIBE_HOME = home;
-  await fs.writeFile(path.join(home, "config.toml"), "# mio\n");
-  const s = await studio(t, { uno: {}, "mistral-x": {} }), set = (vibe: object) => s.call("/api/settings", { agents: { vibe } }, "PATCH"), file = path.join(home, "config.d", "quarry.toml");
-  assert.equal((await set({ on: true })).status, 200);
-  const text = await fs.readFile(file, "utf8");
-  assert.match(text, /^active_model = "quarry\/mistral-x"$/m);
-  assert.deepEqual([...text.matchAll(/^name = "(.+)"$/gm)].map((m) => m[1]).sort(), ["mistral-x", "quarry", "uno"]);
-  await s.call("/api/models/uno", { name: 'Con "virgolette" \\ e\naltro' }, "PATCH");
-  assert.ok((await fs.readFile(file, "utf8")).includes('display_name = "Con \\"virgolette\\" \\\\ e\\naltro"'));
-  await set({ except: ["uno"] });
-  assert.ok(!(await fs.readFile(file, "utf8")).includes('"uno"'));
-  await set({ on: false });
-  assert.deepEqual(await fs.readdir(home), ["config.toml"]);
-  await fs.mkdir(path.dirname(file)); await fs.writeFile(file, "mio = 1");
-  assert.equal((await set({ on: true })).status, 409);
-  assert.equal(await fs.readFile(file, "utf8"), "mio = 1");
 });
 
 test("guida per gli agenti: installata, completa, mai sopra quella di un altro", async (t) => {
@@ -116,4 +95,11 @@ test("impostazioni di prima: OpenCode resta collegato", async (t) => {
   assert.deepEqual([s.warning, s.config.idleMinutes, s.config.agents.opencode, s.config.agents.dsh.on], [undefined, 30, { on: true, except: [] }, false]);
   await s.update(() => {});
   assert.ok(!(await fs.readFile(s.file, "utf8")).includes("syncOpencode"));
+});
+
+test("impostazioni con un agente che non c'è più: si aprono, e il resto rimane", async (t) => {
+  const home = await tempHome(t);
+  await fs.writeFile(path.join(home, "config.json"), JSON.stringify({ idleMinutes: 30, agents: { dsh: { on: true, except: ["a"] }, vecchio: { on: true, except: [] } } }));
+  const s = new Store(home); await s.load();
+  assert.deepEqual([s.warning, s.config.idleMinutes, Object.keys(s.config.agents), s.config.agents.dsh], [undefined, 30, ["opencode", "dsh", "pi"], { on: true, except: ["a"] }]);
 });

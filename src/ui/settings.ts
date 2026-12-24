@@ -23,7 +23,7 @@ export function settings() {
 export function chooseModels() {
   const s = state!, d = $<HTMLDialogElement>("dialog"), agents = s.agents.filter((a) => a.found), models = usable();
   d.onclose = null;
-  d.innerHTML = `<form><h1>Modelli per gli agenti</h1>${!agents.length ? `<p class="dim" style="margin:16px 0">Non trovo OpenCode, dsh, pi o Vibe su questo computer.</p>` : !models.length ? `<p class="dim" style="margin:16px 0">Aggiungi prima un modello.</p>`
+  d.innerHTML = `<form><h1>Modelli per gli agenti</h1>${!agents.length ? `<p class="dim" style="margin:16px 0">Non trovo OpenCode, dsh o pi su questo computer.</p>` : !models.length ? `<p class="dim" style="margin:16px 0">Aggiungi prima un modello.</p>`
     : `<div class="matrix"><table><thead><tr><th scope="col">Modello</th>${agents.map((a) => `<th scope="col"><label>${esc(a.name)}<input type="checkbox" data-column="${a.id}" aria-label="Tutti i modelli per ${esc(a.name)}"></label></th>`).join("")}</tr></thead><tbody>${models.map((m) => `<tr><th scope="row">${esc(m.name)}</th>${agents.map((a) => `<td><input type="checkbox" data-agent-model="${a.id}" value="${esc(m.id)}" ${a.on && !a.except.includes(m.id) ? "checked" : ""} aria-label="${esc(m.name)} in ${esc(a.name)}"></td>`).join("")}</tr>`).join("")}</tbody></table></div>`}
   <p class="bad" id="formError" role="alert"></p><div class="row">${agents.length && models.length ? `<button class="primary">Salva</button>` : ""}<button type="button" data-act="close">Chiudi</button></div></form>`;
   const form = d.querySelector("form")!, boxes = (a: string) => [...form.querySelectorAll<HTMLInputElement>(`[data-agent-model="${a}"]`)];

@@ -22,7 +22,7 @@ export interface Config {
   agentGuide: boolean;
 }
 
-export const DEFAULTS: Config = { port: 7411, modelDirs: [], backends: {}, models: [], idleMinutes: 0, agentGuide: true, agents: { opencode: { on: false, except: [] }, dsh: { on: false, except: [] }, pi: { on: false, except: [] }, vibe: { on: false, except: [] } } };
+export const DEFAULTS: Config = { port: 7411, modelDirs: [], backends: {}, models: [], idleMinutes: 0, agentGuide: true, agents: { opencode: { on: false, except: [] }, dsh: { on: false, except: [] }, pi: { on: false, except: [] } } };
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
@@ -56,7 +56,9 @@ export class Store {
     try {
       const { syncOpencode, ...saved } = JSON.parse(text), base = structuredClone(DEFAULTS);
       if (typeof syncOpencode === "boolean") base.agents.opencode.on = syncOpencode; // how it was called before the others came
-      this.config = validateConfig({ ...base, ...saved, agents: { ...base.agents, ...saved.agents } });
+      // An agent that Quarry no longer knows must not make the whole file invalid.
+      const known = saved.agents && Object.fromEntries(Object.entries(saved.agents).filter(([k]) => AGENTS.includes(k as AgentId)));
+      this.config = validateConfig({ ...base, ...saved, agents: { ...base.agents, ...known } });
     }
     catch (e) {
       const copy = `${this.file}.corrotto-${Date.now()}`;
