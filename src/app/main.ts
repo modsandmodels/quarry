@@ -21,7 +21,7 @@ app.disableHardwareAcceleration();
 function show() {
   if (win) { win.show(); win.focus(); return; }
   win = new BrowserWindow({
-    width: 1080, height: 760, minWidth: 480, minHeight: 420, title: "Quarry", icon, autoHideMenuBar: true, backgroundColor: "#1b1b1a", show: false,
+    width: 1240, height: 820, minWidth: 480, minHeight: 420, title: "Quarry", icon, autoHideMenuBar: true, backgroundColor: "#1b1b1a", show: false,
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   win.once("ready-to-show", () => win?.show());

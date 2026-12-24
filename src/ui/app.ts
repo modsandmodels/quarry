@@ -1,5 +1,5 @@
 import type { snapshot } from "../core/server.ts";
-import { downloads, hub, hubActions, submitSearch } from "./hub.ts";
+import { downloads, hub, hubActions, navDownloads, submitSearch } from "./hub.ts";
 import { chooseModels, settings } from "./settings.ts";
 import { draw, imageActions, images, results } from "./images.ts";
 import { contextOf, DEFAULT_CONTEXT, type MetricName, type Model, type OptionSpec } from "../core/types.ts";
@@ -19,14 +19,14 @@ export const n = (v: number, digits = 0) => v.toLocaleString("it-IT", { minimumF
 export const gib = (mib: number) => n(mib / 1024, 1);
 
 /** Replace a part of the page only when it changed, and never under the user's cursor. */
-const drawn = new Map<string, string>();
+const drawn = new WeakMap<Element, string>(); // by element: a new page starts empty
 export function put(id: string, html: string) {
   const el = $(id);
-  if (drawn.get(id) === html) return;
+  if (drawn.get(el) === html) return;
   const active = document.activeElement;
   if (active && active !== document.body && el.contains(active) && /INPUT|SELECT|TEXTAREA/.test(active.tagName)) return;
   const focus = active instanceof HTMLElement && el.contains(active) ? active.dataset.key : undefined;
-  drawn.set(id, html);
+  drawn.set(el, html);
   el.innerHTML = html;
   if (focus) el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focus)}"]`)?.focus();
 }
@@ -59,7 +59,7 @@ function stat(label: string, metric: MetricName | null, value: number | null, fo
   return `<div><dt>${label}</dt>${value === null ? `<dd class="none">${none}</dd>` : `<dd>${format(value)}</dd>`}</div>`;
 }
 
-export const time = (ms: number) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`; };
+export const time = (ms: number) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s` : `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")} min`; };
 
 /** The bar is updated in place so that it glides between one second and the next. */
 function loading(name: string, backend?: string) {
@@ -135,6 +135,7 @@ function render() {
   if (view === "images" && !hasImages) view = "models";
   put("tabs", Object.entries(VIEWS).filter(([k]) => k !== "images" || hasImages).map(([k, [t]]) => button("tab", k, t, "", k === view ? 'aria-current="page"' : "")).join(""));
   put("notices", [...(online ? [] : ["Quarry non risponde. Riprovo tra poco."]), ...state.notices].map((x) => `<div class="notice">${esc(x)}</div>`).join(""));
+  navDownloads();
   meters();
   $("hero").hidden = !["models", "activity"].includes(view);
   hero();
@@ -173,8 +174,8 @@ function field(o: OptionSpec, m: Model) {
     : `<input ${a} value="${esc(value)}" spellcheck="false">`;
   if (o.key === "context") {
     const max = m.contextLength, auto = Math.min(max ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT);
-    return `<label>${esc(o.label)}<input type="number" ${a} value="${esc(value)}" min="0" max="${o.max}" step="1" list="contexts" required><span class="dim small">Token. 0 = automatico (${n(auto / 1024)}K)${max ? `, massimo ${n(max / 1024)}K` : ""}.</span>
-      <datalist id="contexts">${[8, 16, 32, 64, 128, 256, 512, 1024].filter((k) => !max || k * 1024 <= max).map((k) => `<option value="${k * 1024}">${k}K</option>`).join("")}</datalist></label>`;
+    return `<label>${esc(o.label)}<input type="number" ${a} value="${esc(value)}" min="0" max="${o.max}" step="1" required><span class="dim small">Token. 0 = automatico (${n(auto / 1024)}K)${max ? `, massimo ${n(max / 1024)}K` : ""}.</span>
+      <span class="chips">${[0, 32, 64, 128, 256, 512, 1024].filter((k) => !max || k * 1024 <= max).map((k) => button("context", String(k * 1024), k ? `${k}K` : "Auto")).join("")}</span></label>`;
   }
   return `<label class="${o.key === "extraArgs" ? "wide" : ""}">${esc(o.label)}${input}${o.help ? `<span class="dim small">${esc(o.help)}</span>` : ""}</label>`;
 }
@@ -202,6 +203,9 @@ function edit(id: string) {
   if (!d.open) d.showModal();
 }
 
+/** Go to a page. */
+export function go(page: string) { (document.activeElement as HTMLElement | null)?.blur(); view = page; render(); }
+
 export function apply(s: State) { state = s; render(); }
 
 export async function addFolder(): Promise<boolean> {
@@ -211,7 +215,7 @@ export async function addFolder(): Promise<boolean> {
 }
 
 const ACTIONS: Record<string, (arg: string) => unknown> = {
-  tab: (v) => { view = v; render(); void refreshLogs(); },
+  tab: (v) => { go(v); void refreshLogs(); },
   load: (id) => call("POST", "/api/load", { model: id }),
   unload: async () => {
     const busy = state!.engine.status === "ready" && state!.engine.inFlight > 0;
@@ -221,6 +225,7 @@ const ACTIONS: Record<string, (arg: string) => unknown> = {
   refresh: async () => apply(await call("POST", "/api/refresh")),
   ...imageActions, ...hubActions, agents: chooseModels,
   edit, editImage: () => edit(document.querySelector<HTMLSelectElement>("#draw [name=model]")!.value),
+  context: (v) => { document.querySelector<HTMLInputElement>("#dialog [name=context]")!.value = v; },
   close: () => $<HTMLDialogElement>("dialog").close(),
   remove: async (id) => { await call("DELETE", `/api/models/${encodeURIComponent(id)}`).then(apply); $<HTMLDialogElement>("dialog").close(); },
   addFile: async () => { const p = await askPath("file", "Aggiungi un modello"); if (!p) return;
@@ -243,7 +248,7 @@ document.addEventListener("change", async (ev) => {
   const el = ev.target as HTMLInputElement, key = el.dataset?.set, agent = el.dataset?.agent;
   if (!key && !agent) return;
   try { apply(await call("PATCH", "/api/settings", agent ? { agents: { [agent]: { on: el.checked } } } : { [key!]: el.type === "checkbox" ? el.checked : Number(el.value) })); }
-  catch (e) { toast((e as Error).message); drawn.delete("view"); el.blur(); apply(await call("GET", "/api/state")); }
+  catch (e) { toast((e as Error).message); drawn.delete($("view")); el.blur(); apply(await call("GET", "/api/state")); }
 });
 document.addEventListener("submit", async (ev) => {
   const form = ev.target as HTMLFormElement;

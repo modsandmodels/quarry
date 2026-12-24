@@ -32,6 +32,11 @@ async function site(t: TestContext, how: Site) {
     const known = req.headers.authorization === `Bearer ${TOKEN}`;
     if (u.pathname === "/api/whoami-v2") return known ? json({ name: "prova" }) : json({ error: "no" }, 401);
     if (u.pathname === "/api/models") return u.searchParams.get("cursor") ? json([{ id: "a/c", downloads: 1 }]) : json([{ id: "a/b", downloads: 5, likes: 2, gated: "auto" }, { id: "../x" }], 200, { link: `<${base}/api/models?cursor=dopo>; rel="next"` });
+    if (u.pathname === "/api/organizations/buono/overview") return json({ avatarUrl: `${base}/faccia.png` });
+    if (u.pathname === "/api/users/persona/overview") return json({ avatarUrl: `${base}/faccia.svg` });
+    if (u.pathname === "/api/organizations/furbo/overview") return json({ avatarUrl: `http://localhost:${cdnPort}/x.png` });
+    if (u.pathname.startsWith("/faccia")) { res.writeHead(200, { "content-type": u.pathname.endsWith("svg") ? "image/svg+xml" : "image/png" }); res.end("png"); return; }
+    if (u.pathname === `/a/b/resolve/${REV}/README.md`) { res.end("---\nlicense: mit\n---\n# Ciao\n---\nfine"); return; }
     if (how.gated && !known) return json({ error: "gated" }, 401);
     if (u.pathname === "/api/models/a/b") return json({ sha: REV, gated: how.gated });
     if (u.pathname.startsWith("/api/models/a/b/tree/")) return json(Object.entries(how.files).map(([p, b]) => ({ type: "file", path: p, size: b.length, lfs: { oid: createHash("sha256").update(b).digest("hex"), size: b.length } })));
@@ -65,6 +70,7 @@ test("Hugging Face: ricerca a pagine e accesso, col token mai esposto né mandat
   assert.deepEqual([first.items.map((i: any) => i.id), first.next], [["a/b"], "dopo"]);
   assert.equal((await s.call(`/api/hub/search?format=basalt&cursor=${first.next}`)).json.items[0].id, "a/c");
   assert.equal((await s.call("/api/hub/search?format=zip")).status, 400);
+  assert.equal((await s.call("/api/hub/search?format=gguf&sort=x")).status, 400);
   assert.equal((await s.call("/api/hub/repo?id=../../etc")).status, 400);
   assert.equal((await s.call("/api/hub/repo?id=a/b")).status, 403);
   assert.equal((await s.call("/api/hub/login", { token: "sbagliato" })).status, 400);
@@ -147,4 +153,15 @@ test("download: dati corrotti, server che ignora la ripresa, file già presenti,
   await assert.rejects(s.q.downloads.add("a/b", REV, "x", [{ path: "x.basalt", size: 2 ** 52, sha256 }], s.dir), /Spazio insufficiente/);
   assert.equal((await s.get("m", { dir: "/" })).status, 400);
   assert.equal((await s.get("altro")).status, 404);
+});
+
+test("Hugging Face: descrizione senza intestazione, immagini degli autori solo sicure", async (t) => {
+  const s = await site(t, { files: {} });
+  assert.equal((await s.call(`/api/hub/readme?id=a/b&rev=${REV}`)).json.text, "# Ciao\n---\nfine");
+  assert.equal((await s.call("/api/hub/readme?id=a/b&rev=main")).status, 400);
+  const face = (n: string) => fetch(`${s.base}/api/hub/avatar?name=${encodeURIComponent(n)}`);
+  const good = await face("buono");
+  assert.deepEqual([good.status, good.headers.get("content-type"), await good.text()], [200, "image/png", "png"]);
+  for (const bad of ["persona", "furbo", "nessuno", "../x", ""]) assert.equal((await face(bad)).status, 404, bad);
+  assert.ok(!s.seen.some((r) => r.host === "cdn"));
 });

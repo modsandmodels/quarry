@@ -1,6 +1,7 @@
 import { createHash, type Hash } from "node:crypto";
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
+import { getFile } from "./fetch-file.ts";
 import type { Hub, HubFile } from "./hub.ts";
 import { UserError } from "./types.ts";
 import { sleep, writeAtomic } from "./util.ts";
@@ -160,16 +161,16 @@ export class Downloads {
         const stall = new AbortController(), started = pos;
         let timer = setTimeout(() => stall.abort(), this.stallMs);
         try {
-          const r = await fetch(this.hub.fileUrl(i.repo, i.rev, f.path), { headers: { ...this.hub.headers(), range: `bytes=${pos}-`, "accept-encoding": "identity" }, signal: AbortSignal.any([signal, stall.signal]) });
-          if (r.status !== 206 && r.status !== 200) {
-            await r.body?.cancel();
-            const e = this.hub.explain(r.status, i.repo);
-            if (r.status !== 429 && r.status < 500) throw e;
+          const r = await getFile(this.hub.fileUrl(i.repo, i.rev, f.path), { ...this.hub.headers(), range: `bytes=${pos}-`, "accept-encoding": "identity" }, AbortSignal.any([signal, stall.signal])), status = r.statusCode!;
+          if (status !== 206 && status !== 200) {
+            r.destroy();
+            const e = this.hub.explain(status, i.repo);
+            if (status !== 429 && status < 500) throw e;
             throw new Error(e.message);
           }
-          const from = r.status === 206 ? Number(/^bytes (\d+)-/.exec(r.headers.get("content-range") ?? "")?.[1]) : 0;
-          if (from !== pos) { if (from !== 0) { await r.body?.cancel(); throw new Error("Hugging Face ha inviato un'altra parte del file."); } hash = createHash("sha256"); pos = 0; }
-          for await (const c of r.body!) {
+          const from = status === 206 ? Number(/^bytes (\d+)-/.exec(r.headers["content-range"] ?? "")?.[1]) : 0;
+          if (from !== pos) { if (from !== 0) { r.destroy(); throw new Error("Hugging Face ha inviato un'altra parte del file."); } hash = createHash("sha256"); pos = 0; }
+          for await (const c of r as AsyncIterable<Buffer>) {
             clearTimeout(timer);
             timer = setTimeout(() => stall.abort(), this.stallMs);
             if (pos + c.length > f.size) throw new UserError("Hugging Face ha inviato più dati del previsto.", 502);

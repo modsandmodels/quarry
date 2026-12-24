@@ -18,11 +18,11 @@ export interface Config {
   idleMinutes: number;
   /** Coding agents whose model list Quarry keeps up to date. */
   agents: Record<AgentId, AgentSetting>;
-  /** Keep the guide for coding agents installed. */
+  /** Keep the guide for coding agents installed. Not shown in the window. */
   agentGuide: boolean;
 }
 
-export const DEFAULTS: Config = { port: 7411, modelDirs: [], backends: {}, models: [], idleMinutes: 0, agentGuide: false, agents: { opencode: { on: false, except: [] }, dsh: { on: false, except: [] }, pi: { on: false, except: [] } } };
+export const DEFAULTS: Config = { port: 7411, modelDirs: [], backends: {}, models: [], idleMinutes: 0, agentGuide: true, agents: { opencode: { on: false, except: [] }, dsh: { on: false, except: [] }, pi: { on: false, except: [] } } };
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 

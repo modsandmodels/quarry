@@ -63,7 +63,8 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `POST /api/draw/cancel` | Stops at the engine's next step. |
 | `GET /api/pictures`, `GET /api/pictures/NAME` | The gallery, and one picture. |
 | `POST /api/pictures/delete` | `{"names"}`. The desktop app moves them to the bin. |
-| `GET /api/hub/search?format=&q=&cursor=` | Models on Hugging Face, `gguf` or `basalt`. |
+| `GET /api/hub/search?format=&q=&sort=&cursor=` | Models on Hugging Face, `gguf` or `basalt`. `sort` is `downloads`, `trendingScore`, `likes` or `lastModified`. |
+| `GET /api/hub/readme?id=&rev=` | The repository's own description, as untrusted Markdown. |
 | `GET /api/hub/repo?id=` | What a repository offers, with sizes. |
 | `POST /api/hub/downloads` | `{"repo", "rev", "name", "projector", "dir"}` |
 | `POST /api/hub/downloads/ID` | `{"action"}`: `pause`, `resume` or `cancel`. |

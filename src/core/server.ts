@@ -76,7 +76,7 @@ export function snapshot(q: Quarry) {
     settings: { port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, agentGuide: c.agentGuide, autostart: q.autostartOn },
     backends: q.backends.map((b) => ({
       id: b.id, name: b.name, description: b.description, homepage: b.homepage, kind: b.kind, locate: b.locate, options: b.options,
-      metrics: b.metrics, configuredPath: c.backends[b.id]?.path ?? null, detection: q.detections[b.id] ?? { installed: false },
+      metrics: b.metrics, overflowsToDisk: b.overflowsToDisk, configuredPath: c.backends[b.id]?.path ?? null, detection: q.detections[b.id] ?? { installed: false },
     })),
   };
 }
@@ -226,8 +226,16 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     if (route === "GET /api/status") { await q.fresh(); return status(q); }
     if (route === "GET /api/state") { await q.fresh(); return snapshot(q); }
     if (route === "GET /api/logs") return { lines: q.engine.logs };
-    if (route === "GET /api/hub/search") return q.hub.search(url.searchParams.get("q") ?? "", url.searchParams.get("format") ?? "gguf", url.searchParams.get("cursor"));
+    if (route === "GET /api/hub/search") return q.hub.search(url.searchParams.get("q") ?? "", url.searchParams.get("format") ?? "gguf", url.searchParams.get("sort") ?? "downloads", url.searchParams.get("cursor"));
     if (route === "GET /api/hub/repo") return q.hub.repo(url.searchParams.get("id") ?? "");
+    if (route === "GET /api/hub/readme") return { text: await q.hub.readme(url.searchParams.get("id") ?? "", url.searchParams.get("rev") ?? "") };
+    if (route === "GET /api/hub/avatar") {
+      const a = await q.hub.avatar(url.searchParams.get("name") ?? "");
+      if (!a) throw new UserError("Nessuna immagine.", 404);
+      res.writeHead(200, { "content-type": a.type, "content-length": a.data.length, "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" });
+      res.end(a.data);
+      return undefined;
+    }
     if (route === "GET /api/pictures") return { items: await q.gallery.list() };
     if (req.method === "GET" && url.pathname.startsWith("/api/pictures/")) {
       let name: string;

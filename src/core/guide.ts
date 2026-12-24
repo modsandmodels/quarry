@@ -10,7 +10,7 @@ export function guideText(backends: Backend[], port: number): string {
 name: quarry
 description: Manage Quarry, the app that runs local AI models on this computer. Use it whenever the user wants to add, download, remove, load, unload or configure a local model, change context, KV cache, GPU or speculative settings, generate images locally, set up a backend (Basalt, llama.cpp, stable-diffusion.cpp, Strata), choose which local models OpenCode, dsh (DeepSeek Harness) or pi can use, or fix a local model that fails or is slow. Also for requests in Italian such as "aggiungi un modello", "scarica il modello", "cambia il contesto", "modelli locali".
 ---
-<!-- Written by Quarry and kept up to date by it: edits are lost. Turn it off in Impostazioni > Agenti. The same text is at ${api}/agents.md -->
+<!-- Written by Quarry and kept up to date by it: edits are lost. To remove it: PATCH /api/settings {"agentGuide":false}. The same text is at ${api}/agents.md -->
 
 # Quarry
 
@@ -98,7 +98,7 @@ Pictures are kept in \`pictures.dir\`. \`POST /api/draw/cancel\` stops the curre
 | \`autostart\` | Start with the computer. \`null\` in the state means not available. |
 | \`port\` | From the next start. |
 | \`agents\` | \`{"opencode":{"on":true,"except":["ID"]}}\`. Which models OpenCode, \`dsh\` and \`pi\` see: all, minus those in \`except\`. Quarry writes only its own provider in their configuration. |
-| \`agentGuide\` | Keeps this guide installed. |
+| \`agentGuide\` | Keeps this guide installed. The window does not show it. |
 
 ## Backends and their options
 

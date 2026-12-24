@@ -6,10 +6,15 @@ import { writeAtomic } from "./util.ts";
 export interface HubFile { path: string; size: number; sha256: string }
 /** One model as a person would choose it: a file, or all the parts of a split one. */
 export interface HubChoice { name: string; size: number; files: HubFile[] }
-export interface HubRepo { id: string; rev: string; url: string; gated: boolean; choices: HubChoice[]; projectors: HubFile[] }
+export interface HubRepo { id: string; rev: string; url: string; gated: boolean; choices: HubChoice[]; projectors: HubFile[]; about: HubAbout }
+/** What the repository says of itself. null when it does not. */
+export interface HubAbout { downloads: number; likes: number; updated: string | null; license: string | null; architecture: string | null; parameters: number | null; context: number | null; vision: boolean; tags: string[] }
 export interface HubResult { id: string; downloads: number; likes: number; gated: boolean; updated: string | null }
 
 const REPO = /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/;
+const SORTS = new Set(["downloads", "trendingScore", "likes", "lastModified"]);
+const README_MAX = 400_000, AVATAR_MAX = 3 << 20;
+const text = (v: unknown) => (typeof v === "string" && v ? v : null), count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
 const next = (r: Response) => /<([^>]+)>;\s*rel="next"/.exec(r.headers.get("link") ?? "")?.[1] ?? null;
 
 /** Group the parts of split models. Vision projectors and draft models are not models of their own. */
@@ -28,6 +33,14 @@ export function choicesOf(files: HubFile[]): { choices: HubChoice[]; projectors:
   const complete = ([, g]: [string, HubFile[]]) => { const of = /-of-(\d{5})\.gguf$/i.exec(g[0]!.path)?.[1]; return !of || g.length === Number(of); };
   const choices = [...groups].filter(complete).map(([name, g]) => ({ name, size: g.reduce((a, f) => a + f.size, 0), files: g.sort((a, b) => a.path.localeCompare(b.path)) }));
   return { choices: choices.sort((a, b) => a.size - b.size), projectors: projectors.sort((a, b) => a.size - b.size) };
+}
+
+/** At most the first `max` bytes of a reply. */
+async function limited(r: Response, max: number): Promise<Buffer> {
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  if (r.body) for await (const c of r.body) { parts.push(c); if ((n += c.length) >= max) break; }
+  return Buffer.concat(parts).subarray(0, max);
 }
 
 /** Hugging Face: searching, listing a repository, and the account for models that ask for one. */
@@ -75,9 +88,10 @@ export class Hub {
     return (await this.get(url, token, repo)).json().catch(() => { throw new UserError("Risposta di Hugging Face non leggibile.", 502); });
   }
 
-  async search(text: string, format: string, cursor: string | null): Promise<{ items: HubResult[]; next: string | null }> {
+  async search(text: string, format: string, sort: string, cursor: string | null): Promise<{ items: HubResult[]; next: string | null }> {
     if (format !== "gguf" && format !== "basalt") throw new UserError("Formato sconosciuto.");
-    const p = new URLSearchParams({ filter: format, sort: "downloads", direction: "-1", limit: "20" });
+    if (!SORTS.has(sort)) throw new UserError("Ordine sconosciuto.");
+    const p = new URLSearchParams({ filter: format, sort, direction: "-1", limit: "20" });
     if (text.trim()) p.set("search", text.trim());
     for (const f of ["downloads", "likes", "gated", "lastModified"]) p.append("expand[]", f);
     if (cursor) p.set("cursor", cursor);
@@ -102,7 +116,45 @@ export class Hub {
       for (const f of list) if (f?.type === "file" && typeof f.path === "string" && /^[0-9a-f]{64}$/.test(f.lfs?.oid) && Number.isSafeInteger(f.lfs.size)) files.push({ path: f.path, size: f.lfs.size, sha256: f.lfs.oid });
       url = next(r);
     }
-    return { id, rev: sha, url: `${this.base}/${id}`, gated: Boolean(info.gated), ...choicesOf(files) };
+    return { id, rev: sha, url: `${this.base}/${id}`, gated: Boolean(info.gated), ...choicesOf(files), about: {
+      downloads: Number(info.downloads) || 0, likes: Number(info.likes) || 0, updated: text(info.lastModified), license: text(info.cardData?.license_name) ?? text(info.cardData?.license),
+      architecture: text(info.gguf?.architecture), parameters: count(info.gguf?.total), context: count(info.gguf?.context_length), vision: info.pipeline_tag === "image-text-to-text",
+      tags: Array.isArray(info.tags) ? info.tags.filter((t: unknown) => typeof t === "string") : [],
+    } };
+  }
+
+  /** The description as its author wrote it, without the header meant for the site. Untrusted: the window cleans it. */
+  async readme(id: string, rev: string): Promise<string> {
+    if (!REPO.test(id) || !/^[0-9a-f]{40}$/.test(rev)) throw new UserError("Repository non valido.");
+    const r = await fetch(this.fileUrl(id, rev, "README.md"), { headers: this.headers(), signal: AbortSignal.timeout(15_000) }).catch(() => { throw new UserError("Hugging Face non risponde. Controlla la connessione.", 502); });
+    if (r.status === 404) { await r.body?.cancel(); return ""; }
+    if (!r.ok) { await r.body?.cancel(); throw this.explain(r.status, id); }
+    return (await limited(r, README_MAX)).toString("utf8").replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
+  }
+
+  private avatars = new Map<string, Promise<{ type: string; data: Buffer } | null>>();
+  /** An author's picture, asked for once. The window never contacts other sites by itself. */
+  avatar(name: string): Promise<{ type: string; data: Buffer } | null> {
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) return Promise.resolve(null);
+    let a = this.avatars.get(name);
+    if (!a) {
+      if (this.avatars.size >= 300) this.avatars.delete(this.avatars.keys().next().value!);
+      this.avatars.set(name, a = this.findAvatar(name).catch(() => { this.avatars.delete(name); return null; }));
+    }
+    return a;
+  }
+  private async findAvatar(name: string): Promise<{ type: string; data: Buffer } | null> {
+    for (const kind of ["organizations", "users"]) {
+      const r = await fetch(`${this.base}/api/${kind}/${name}/overview`, { headers: { "user-agent": "quarry" }, signal: AbortSignal.timeout(10_000) });
+      if (!r.ok) { await r.body?.cancel(); if (r.status === 404) continue; throw new Error(String(r.status)); }
+      const u = URL.parse(String((await r.json() as any).avatarUrl), this.base);
+      if (!u || (u.origin !== new URL(this.base).origin && !(u.protocol === "https:" && u.hostname.endsWith(".huggingface.co")))) return null;
+      const i = await fetch(u, { headers: { "user-agent": "quarry" }, signal: AbortSignal.timeout(10_000) }), type = i.headers.get("content-type")?.split(";")[0] ?? "";
+      if (!i.ok || !/^image\/(png|jpeg|webp|gif)$/.test(type)) { await i.body?.cancel(); return null; }
+      const data = await limited(i, AVATAR_MAX);
+      return data.length < AVATAR_MAX ? { type, data } : null;
+    }
+    return null;
   }
 
   fileUrl(repo: string, rev: string, file: string): string { return `${this.base}/${repo}/resolve/${rev}/${file.split("/").map(encodeURIComponent).join("/")}`; }

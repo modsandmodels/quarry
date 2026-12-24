@@ -25,7 +25,7 @@ export async function studio(t: TestContext, models: Record<string, object>, opt
     args: [path.join(import.meta.dirname, "fake-engine.mjs"), "{model}", "{port}", "{id}"],
   }));
   for (const [id, how] of Object.entries(models)) await fs.writeFile(path.join(dir, `${id}.fake`), JSON.stringify(how));
-  await fs.writeFile(path.join(home, "config.json"), JSON.stringify({ modelDirs: [], backends: { fake: { path: path.dirname(process.execPath) } }, models: Object.keys(models).map((id) => ({ id, path: path.join(dir, `${id}.fake`), added: true })) }));
+  await fs.writeFile(path.join(home, "config.json"), JSON.stringify({ agentGuide: false, modelDirs: [], backends: { fake: { path: path.dirname(process.execPath) } }, models: Object.keys(models).map((id) => ({ id, path: path.join(dir, `${id}.fake`), added: true })) }));
   const q = new Quarry(home, { graceMs: 300, loadTimeoutMs: 10_000 });
   await q.start();
   const server: http.Server = createServer(q, { waitNoticeMs: opt.waitNoticeMs });
