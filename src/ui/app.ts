@@ -1,0 +1,238 @@
+import type { snapshot } from "../core/server.ts";
+import { contextOf, type MetricName, type Model, type OptionSpec } from "../core/types.ts";
+
+type State = ReturnType<typeof snapshot>;
+type Bridge = { pick(kind: "file" | "folder"): Promise<string | null> };
+const bridge = (window as unknown as { quarry?: Bridge }).quarry;
+
+let state: State | null = null;
+let view = "models";
+let online = false;
+let logs: string[] = [];
+let images: string[] = [];
+let drawing = false;
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const n = (v: number, digits = 0) => v.toLocaleString("it-IT", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const gib = (mib: number) => n(mib / 1024, 1);
+
+/** Replace a part of the page only when it changed, and never under the user's cursor. */
+const drawn = new Map<string, string>();
+function put(id: string, html: string) {
+  const el = $(id);
+  if (drawn.get(id) === html) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && el.contains(active) && /INPUT|SELECT|TEXTAREA/.test(active.tagName)) return;
+  const focus = active instanceof HTMLElement && el.contains(active) ? active.dataset.key : undefined;
+  drawn.set(id, html);
+  el.innerHTML = html;
+  if (focus) el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focus)}"]`)?.focus();
+}
+
+let toastTimer = 0;
+function toast(text: string) {
+  $("toast").textContent = text;
+  $("toast").classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => $("toast").classList.remove("on"), 7000);
+}
+
+async function call(method: string, path: string, body: object = {}): Promise<any> {
+  const r = await fetch(path, { method, ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message ?? `HTTP ${r.status}`);
+  return j;
+}
+
+const button = (act: string, arg: string, text: string, cls = "", extra = "") => `<button class="${cls}" data-act="${act}" data-arg="${esc(arg)}" data-key="${esc(`${act}:${arg}`)}" ${extra}>${text}</button>`;
+const backendOf = (id: string | null) => state!.backends.find((b) => b.id === id);
+
+function stat(label: string, metric: MetricName | null, value: number | null, format: (v: number) => string) {
+  const b = backendOf(state!.engine.backend), model = state!.models.find((m) => m.id === state!.engine.model);
+  const expert = metric?.startsWith("expert");
+  let none = "In attesa";
+  if (metric && b && !b.metrics.includes(metric)) none = "Non disponibile";
+  else if (expert && model?.moe === false) none = "Non è un MoE";
+  return `<div><dt>${label}</dt>${value === null ? `<dd class="none">${none}</dd>` : `<dd>${format(value)}</dd>`}</div>`;
+}
+
+function hero() {
+  const s = state!, e = s.engine, m = s.models.find((x) => x.id === e.model), b = backendOf(e.backend);
+  const name = esc(m?.name ?? e.model);
+  if (e.status === "idle") return put("hero", `<h1>Nessun modello caricato</h1><p class="dim">Caricane uno qui sotto, oppure sceglilo in OpenCode: si carica al primo messaggio.</p>`);
+  if (e.status === "loading") return put("hero", `<div class="row"><div class="grow"><h1>${name}</h1><p class="dim">Caricamento con ${esc(b?.name)}${e.progress === null ? "" : ` · ${n(e.progress * 100)}%`}</p></div>${button("unload", "", "Annulla")}</div>
+    <div class="load ${e.progress === null ? "unknown" : ""}"><i ${e.progress === null ? "" : `style="width:${e.progress * 100}%"`}></i></div>`);
+  if (e.status === "stopping") return put("hero", `<h1>Scaricamento in corso</h1><p class="dim">Libero la memoria del modello precedente.</p>`);
+  if (e.status === "error") return put("hero", `<div class="row"><div class="grow"><h1>${name} non è attivo</h1><p class="bad">${esc(e.error)}</p></div><div class="actions">${button("tab", "activity", "Vedi il log")}${m ? button("load", m.id, "Riprova", "primary") : ""}</div></div>`);
+  const x = s.metrics, busy = e.inFlight > 0;
+  const live = x.live?.busy && x.live.decodeTps !== null ? x.live.decodeTps : null;
+  put("hero", `<div class="row"><div class="grow"><h1>${name}</h1><p class="dim"><span class="ok">●</span> ${busy ? "Sta rispondendo" : "Pronto"} · ${esc(b?.name)}${e.waiting ? ` · ${e.waiting} in attesa` : ""}</p>${e.warning ? `<p class="warn">${esc(e.warning)}</p>` : ""}</div>${button("unload", "", "Scarica")}</div>
+  <dl class="stats">
+    ${stat("Prompt", "promptTps", x.promptTps, (v) => `${n(v)} <small>tok/s</small>`)}
+    ${stat(live === null ? "Decode" : "Decode ora", "decodeTps", live ?? x.decodeTps, (v) => `${n(v, v < 20 ? 1 : 0)} <small>tok/s</small>`)}
+    ${stat("Expert hit", "expertHit", x.expertHit, (v) => `${n(v * 100, 1)}%`)}
+    ${stat("Draft accettati", "draftAccepted", x.draftAccepted, (v) => `${n(v * 100)}%`)}
+    ${stat("Memoria del motore", null, s.system.engine?.ramMiB ?? null, (v) => `${gib(v)} <small>GiB RAM</small>`)}
+  </dl>`);
+}
+
+function modelRow(m: Model) {
+  const e = state!.engine, b = backendOf(m.backend), current = e.model === m.id && e.status !== "error";
+  const sub = m.problem ? `<span class="bad">${esc(m.problem)}</span>` : !b?.detection.installed ? `<span class="warn">${esc(b?.name ?? m.backend)} non è installato</span>`
+    : `${esc(b.name)} · ${n(m.sizeBytes / 2 ** 30, 1)} GiB${m.kind === "text" ? ` · ${n(contextOf(m) / 1024)}K contesto` : ""}`;
+  return `<div class="row"><div class="grow"><div class="clip">${esc(m.name)}</div><div class="dim small clip">${sub}</div></div><div class="actions">${button("edit", m.id, "Opzioni", "quiet")}${
+    current ? `<button disabled>${e.status === "ready" ? "Caricato" : "In corso"}</button>` : button("load", m.id, "Carica", "", m.problem || !b?.detection.installed || m.kind === "image" ? "disabled" : "")}</div></div>`;
+}
+
+function models() {
+  const s = state!, text = s.models.filter((m) => m.kind === "text");
+  if (!s.models.length) return put("view", `<div class="empty"><h2>Aggiungi i tuoi modelli</h2><p class="dim">Scegli una cartella: Quarry trova da solo i file .gguf e .basalt, senza spostarli.</p><p style="margin-top:16px">${button("addDir", "", "Scegli una cartella", "primary")} ${button("addFile", "", "Aggiungi un file", "quiet")}</p></div>`);
+  put("view", `<div class="row"><h2 class="grow">Modelli</h2>${button("addFile", "", "Aggiungi un file", "quiet")}${button("refresh", "", "Aggiorna", "quiet")}</div><div class="list">${text.map(modelRow).join("")}</div>`);
+}
+
+function activity() {
+  put("view", `<h2>Log del motore</h2>${logs.length ? `<pre id="log">${esc(logs.join("\n"))}</pre>` : `<p class="dim">Il log appare qui quando carichi un modello.</p>`}`);
+}
+
+function backends() {
+  put("view", `<h2>Backend</h2><p class="dim">Installa solo quelli che ti servono. Puoi aggiungerne altri con un file JSON, senza aggiornare Quarry.</p><div class="list">${state!.backends.map((b) => {
+    const d = b.detection;
+    return `<div class="row"><div class="grow"><div>${esc(b.name)}</div><div class="dim small">${esc(b.description)}</div><div class="small ${d.installed ? "ok" : "warn"}">${d.installed ? `Installato${d.version ? ` · ${esc(d.version)}` : ""}` : esc(d.hint ?? "Non installato")}</div></div><div class="actions">${b.homepage ? `<a class="button" href="${esc(b.homepage)}" target="_blank" rel="noreferrer">Sito</a>` : ""}${button("locate", b.id, d.installed ? "Cambia cartella" : "Indica cartella")}</div></div>`;
+  }).join("")}</div>`);
+}
+
+function settings() {
+  const c = state!.settings;
+  put("view", `<h2>Cartelle dei modelli</h2><div class="list">${c.modelDirs.map((d) => `<div class="row"><div class="grow clip">${esc(d)}</div>${button("removeDir", d, "Rimuovi", "quiet")}</div>`).join("") || `<div class="row dim">Nessuna cartella.</div>`}</div><p style="margin-top:12px">${button("addDir", "", "Aggiungi cartella")}</p>
+  <h2>OpenCode</h2><div class="row"><div class="grow"><label for="sync">Mostra i modelli in OpenCode</label><p class="dim small">Aggiunge il provider “Quarry” alla configurazione di OpenCode e lo tiene aggiornato. Il resto non cambia.</p>${state!.opencodeError ? `<p class="bad small">${esc(state!.opencodeError)}</p>` : ""}</div><input id="sync" type="checkbox" data-set="syncOpencode" ${c.syncOpencode ? "checked" : ""}></div>
+  <h2>Memoria</h2><label style="max-width:320px">Scarica il modello dopo minuti di inattività<input type="number" min="0" max="10080" data-set="idleMinutes" value="${c.idleMinutes}"><span class="dim small">0 lo tiene sempre caricato.</span></label>
+  <h2>API locale</h2><p><code>http://127.0.0.1:${location.port}/v1</code></p><p class="dim small">Compatibile con OpenAI e raggiungibile solo da questo computer.</p>`);
+}
+
+function imagesView() {
+  const list = state!.models.filter((m) => m.kind === "image");
+  put("view", `<h2>Immagini</h2><form id="draw"><div class="form"><label>Modello<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>
+  <label>Formato<select name="size"><option>1024x1024</option><option>1344x768</option><option>768x1344</option></select></label><label class="wide">Descrizione<textarea name="prompt" rows="4" required></textarea></label></div>
+  <button class="primary" data-key="draw" ${drawing ? "disabled" : ""}>${drawing ? "Generazione in corso" : "Genera"}</button> ${button("edit", list[0]?.id ?? "", "Opzioni", "quiet")}</form><p class="dim small">Il modello di testo viene scaricato e torna al messaggio successivo.</p>
+  <div class="gallery">${images.map((b, i) => `<a href="${b}" download="quarry-${i + 1}.png"><img src="${b}" alt="Immagine generata ${i + 1}"></a>`).join("")}</div>`);
+}
+
+const VIEWS: Record<string, [string, () => void]> = { models: ["Modelli", models], images: ["Immagini", imagesView], activity: ["Attività", activity], backends: ["Backend", backends], settings: ["Impostazioni", settings] };
+
+function meters() {
+  const { ram, gpus } = state!.system;
+  const meter = (label: string, used: number, total: number) => `<div class="meter"><div><span>${label}</span><span>${gib(used)} / ${gib(total)} GiB</span></div><div class="bar ${used / total > 0.9 ? "high" : ""}"><i style="width:${Math.min(100, (used / total) * 100).toFixed(0)}%"></i></div></div>`;
+  put("meters", gpus.map((g, i) => meter(gpus.length > 1 ? `VRAM ${i + 1}` : "VRAM", g.usedMiB, g.totalMiB)).join("") + (ram.totalMiB ? meter("RAM", ram.usedMiB, ram.totalMiB) : ""));
+}
+
+function render() {
+  if (!state) return;
+  const hasImages = state.models.some((m) => m.kind === "image");
+  if (view === "images" && !hasImages) view = "models";
+  put("tabs", Object.entries(VIEWS).filter(([k]) => k !== "images" || hasImages).map(([k, [t]]) => button("tab", k, t, "", k === view ? 'aria-current="page"' : "")).join(""));
+  put("notices", [...(online ? [] : ["Quarry non risponde. Riprovo tra poco."]), ...state.notices].map((x) => `<div class="notice">${esc(x)}</div>`).join(""));
+  meters();
+  $("hero").hidden = !["models", "activity"].includes(view);
+  hero();
+  VIEWS[view]![1]();
+}
+
+async function refreshLogs() {
+  if (view !== "activity") return;
+  const el = document.getElementById("log"), bottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  const next = (await call("GET", "/api/logs")).lines as string[];
+  if (next.join("\n") === logs.join("\n")) return;
+  logs = next;
+  render();
+  if (bottom) document.getElementById("log")?.scrollTo(0, 1e9);
+}
+
+function askPath(kind: "file" | "folder", title: string): Promise<string | null> {
+  if (bridge) return bridge.pick(kind);
+  return new Promise((resolve) => {
+    const d = $<HTMLDialogElement>("dialog");
+    d.innerHTML = `<form method="dialog"><h1>${esc(title)}</h1><label style="margin:16px 0">Percorso completo<input name="path" required></label><button class="primary" value="ok">Continua</button> <button value="" formnovalidate>Annulla</button></form>`;
+    d.onclose = () => resolve(d.returnValue === "ok" ? new FormData(d.querySelector("form")!).get("path") as string : null);
+    d.returnValue = "";
+    d.showModal();
+  });
+}
+
+function field(o: OptionSpec, value: unknown) {
+  const a = `name="${esc(o.key)}"`;
+  const input = o.type === "select" ? `<select ${a}>${o.choices!.map((c) => `<option ${c === value ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`
+    : o.type === "switch" ? `<input type="checkbox" ${a} ${value ? "checked" : ""}>`
+    : o.type === "number" ? `<input type="number" step="any" ${a} value="${esc(value)}" ${o.min === undefined ? "" : `min="${o.min}"`} ${o.max === undefined ? "" : `max="${o.max}"`} required>`
+    : `<input ${a} value="${esc(value)}" spellcheck="false">`;
+  return `<label class="${o.key === "extraArgs" ? "wide" : ""}">${esc(o.label)}${input}${o.help ? `<span class="dim small">${esc(o.help)}</span>` : ""}</label>`;
+}
+
+function edit(id: string) {
+  const m = state!.models.find((x) => x.id === id);
+  if (!m) return;
+  const d = $<HTMLDialogElement>("dialog"), b = backendOf(m.backend);
+  const choices = state!.backends.filter((x) => x.kind === m.kind);
+  d.onclose = null;
+  d.innerHTML = `<form><h1>${esc(m.name)}</h1><p class="dim small" style="overflow-wrap:anywhere">${esc(m.path)}</p><div class="form"><label>Nome<input name=":name" value="${esc(m.name)}" required></label><label>Backend<select name=":backend">${choices.map((c) => `<option value="${esc(c.id)}" ${c.id === m.backend ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>${(b?.options ?? []).map((o) => field(o, m.options[o.key])).join("")}</div>
+  <p class="bad" id="formError" role="alert"></p><div class="row"><button class="primary">Salva</button><button type="button" data-act="close">Annulla</button><span class="grow"></span>${button("remove", m.id, "Togli dall'elenco", "quiet", 'type="button"')}</div><p class="dim small" style="margin-top:12px">Le modifiche valgono dal prossimo caricamento. Il file del modello non viene toccato.</p></form>`;
+  const form = d.querySelector("form")!;
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const data = new FormData(form), backend = data.get(":backend") as string, options: Record<string, unknown> = {};
+    if (backend === m.backend) for (const o of b?.options ?? []) options[o.key] = o.type === "switch" ? data.has(o.key) : o.type === "number" ? Number(data.get(o.key)) : data.get(o.key);
+    try { apply(await call("PATCH", `/api/models/${encodeURIComponent(id)}`, { name: data.get(":name"), backend, options })); d.close(); if (backend !== m.backend) edit(id); }
+    catch (e) { $("formError").textContent = (e as Error).message; }
+  };
+  if (!d.open) d.showModal();
+}
+
+function apply(s: State) { state = s; render(); }
+
+const ACTIONS: Record<string, (arg: string) => unknown> = {
+  tab: (v) => { view = v; render(); void refreshLogs(); },
+  load: (id) => call("POST", "/api/load", { model: id }),
+  unload: async () => {
+    const busy = state!.engine.status === "ready" && state!.engine.inFlight > 0;
+    if (busy && !confirm("Il modello sta rispondendo. Vuoi interromperlo e scaricarlo?")) return;
+    await call("POST", "/api/unload", { force: busy });
+  },
+  refresh: async () => apply(await call("POST", "/api/refresh")),
+  edit, close: () => $<HTMLDialogElement>("dialog").close(),
+  remove: async (id) => { await call("DELETE", `/api/models/${encodeURIComponent(id)}`).then(apply); $<HTMLDialogElement>("dialog").close(); },
+  addFile: async () => { const p = await askPath("file", "Aggiungi un modello"); if (p) await call("POST", "/api/models", { path: p }); },
+  addDir: async () => { const p = await askPath("folder", "Aggiungi una cartella"); if (p) apply(await call("PATCH", "/api/settings", { modelDirs: [...new Set([...state!.settings.modelDirs, p])] })); },
+  removeDir: async (d) => apply(await call("PATCH", "/api/settings", { modelDirs: state!.settings.modelDirs.filter((x) => x !== d) })),
+  locate: async (id) => { const p = await askPath("folder", `Dove si trova ${backendOf(id)?.name}?`); if (p) apply(await call("PATCH", "/api/settings", { backends: { [id]: p } })); },
+};
+
+document.addEventListener("click", async (ev) => {
+  const el = (ev.target as Element).closest<HTMLButtonElement>("[data-act]");
+  if (!el) return;
+  try { await ACTIONS[el.dataset.act!]!(el.dataset.arg ?? ""); } catch (e) { toast((e as Error).message); }
+});
+document.addEventListener("change", async (ev) => {
+  const el = ev.target as HTMLInputElement, key = el.dataset?.set;
+  if (!key) return;
+  try { apply(await call("PATCH", "/api/settings", { [key]: el.type === "checkbox" ? el.checked : Number(el.value) })); }
+  catch (e) { toast((e as Error).message); drawn.delete("view"); el.blur(); apply(await call("GET", "/api/state")); }
+});
+document.addEventListener("submit", async (ev) => {
+  const form = ev.target as HTMLFormElement;
+  if (form.id !== "draw") return;
+  ev.preventDefault();
+  const body = Object.fromEntries(new FormData(form));
+  drawing = true;
+  form.querySelector<HTMLButtonElement>("button.primary")!.disabled = true;
+  try { images = [...(await call("POST", "/v1/images/generations", body)).data.map((d: any) => `data:image/png;base64,${d.b64_json}`), ...images]; }
+  catch (e) { toast((e as Error).message); }
+  drawing = false;
+  const keep = body.prompt as string;
+  render();
+  const area = document.querySelector<HTMLTextAreaElement>("#draw textarea");
+  if (area) area.value = keep;
+});
+
+const events = new EventSource("/api/events");
+events.onmessage = (ev) => { online = true; apply(JSON.parse(ev.data)); void refreshLogs().catch(() => {}); };
+events.onerror = () => { online = false; render(); };

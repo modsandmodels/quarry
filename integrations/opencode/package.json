@@ -1,0 +1,8 @@
+{
+  "name": "opencode-quarry-metrics",
+  "version": "0.1.0",
+  "description": "Live engine metrics from Quarry in OpenCode Desktop.",
+  "type": "module",
+  "exports": { "./gui-experimental": "./gui/plugin.toml" },
+  "files": ["gui"]
+}

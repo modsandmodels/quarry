@@ -1,0 +1,80 @@
+{
+  "name": "quarry",
+  "productName": "Quarry",
+  "version": "0.1.0",
+  "description": "Run and switch local language models, with one API for every engine.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "dist/app/main.cjs",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --test --test-concurrency=4 \"tests/*.test.ts\"",
+    "start": "npm run build && electron .",
+    "headless": "npm run build && node dist/cli.mjs",
+    "dist:linux": "npm run build && electron-builder --linux",
+    "dist:win": "npm run build && electron-builder --win"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "author": "Quarry contributors",
+  "build": {
+    "appId": "app.quarry.desktop",
+    "productName": "Quarry",
+    "artifactName": "Quarry-${version}-${os}-${arch}.${ext}",
+    "files": [
+      "dist/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "integrations/opencode",
+        "to": "opencode-plugin",
+        "filter": [
+          "**/*",
+          "!**/tsconfig.json"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "category": "Development",
+      "icon": "assets/icon.png",
+      "executableName": "quarry"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "publish": null
+  },
+  "devDependencies": {
+    "@opencode/plugin": "^2.6.7",
+    "@types/node": "^26.6.12",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  },
+  "allowScripts": {
+    "electron@45.8.2": true,
+    "esbuild@0.28.2": true
+  }
+}

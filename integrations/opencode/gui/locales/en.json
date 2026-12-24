@@ -1,0 +1,6 @@
+{
+  "prompt": "Prompt speed", "decode": "Decode speed", "expertHit": "Expert hits in VRAM", "expertPcie": "Experts over PCIe", "expertSsd": "Experts from disk", "draftAccepted": "Accepted drafts",
+  "unavailable": "Not available", "notMoe": "Not a MoE model", "waiting": "Waiting for a reply", "ram": "RAM", "vram": "VRAM", "engineRam": "Engine RAM", "engineVram": "Engine VRAM",
+  "offline": "Quarry is not running", "offlineHint": "Open Quarry to see the local model.", "idle": "No model loaded", "idleHint": "Send a message with a Quarry model to load it.",
+  "loading": "Loading", "ready": "Ready", "busy": "Replying", "stopping": "Unloading", "error": "Stopped", "toggle": "Quarry: toggle metrics", "last": "Last reply"
+}

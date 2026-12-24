@@ -1,0 +1,69 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import type { Detection, Health, Metrics, OptionSpec } from "../types.ts";
+import { getJson, isExecutable, isWindows, num, run, which } from "../util.ts";
+
+export const exe = (name: string) => (isWindows ? `${name}.exe` : name);
+
+export const CONTEXT: OptionSpec = { key: "context", label: "Contesto", type: "number", default: 0, min: 0, max: 4_194_304, help: "Token massimi. 0 usa quello del modello, fino a 64K." };
+export const EXTRA: OptionSpec = { key: "extraArgs", label: "Argomenti extra", type: "text", default: "", help: "Aggiunti alla riga di comando del motore." };
+
+/** Find an executable: the configured path (file or folder), then PATH. */
+export async function findBinary(name: string, configured: string | undefined, subdirs: string[], hint: string, versionArgs?: string[]): Promise<Detection> {
+  let found: string | undefined;
+  if (configured) {
+    for (const c of [configured, ...subdirs.map((d) => path.join(configured, d, exe(name)))])
+      if (await isExecutable(c)) { found = c; break; }
+    if (!found) return { installed: false, hint: `Eseguibile ${exe(name)} non trovato in ${configured}.` };
+  } else found = await which(name);
+  if (!found) return { installed: false, hint };
+  const out = versionArgs ? await run(found, versionArgs) : null;
+  const version = /version:?\s*([^\s(]+(?:\s*\(build \d+[^)]*\))?)/i.exec(out ?? "")?.[1] ?? /v?\d+\.\d+[^\s]*/.exec(out ?? "")?.[0];
+  return { installed: true, path: found, version };
+}
+
+export async function healthStatus(baseUrl: string): Promise<Health> {
+  const r = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(1500) }).catch(() => null);
+  if (!r) return { ready: false };
+  const j: any = await r.json().catch(() => ({}));
+  const percent = num(j.percent);
+  return { ready: r.ok && j.loaded !== false && !j.loading, progress: percent === null ? undefined : percent / 100 };
+}
+
+const ratio = (a: number | null, b: number | null) => (a === null || !b ? null : a / b);
+
+/** Basalt and Strata share the JSON /metrics document. */
+export async function tieredMetrics(baseUrl: string): Promise<Partial<Metrics>> {
+  const j = await getJson(`${baseUrl}/metrics`);
+  const live = j.live
+    ? { busy: j.live.state !== "idle", phase: typeof j.live.phase === "string" ? j.live.phase : null, decodeTps: num(j.live.tok_s) }
+    : null;
+  const requests: any[] = Array.isArray(j.requests) ? j.requests : [];
+  const r = requests.reduce((a, b) => ((num(b?.time) ?? 0) > (num(a?.time) ?? 0) ? b : a), requests[0]);
+  if (!r) return { live };
+  const prompt = num(r.prompt_tokens), cached = num(r.reused), ms = num(r.prompt_ms);
+  const fresh = prompt === null ? null : prompt - (cached ?? 0);
+  return {
+    live,
+    at: num(r.time) === null ? null : r.time * 1000,
+    promptTokens: prompt, cachedTokens: cached, outputTokens: num(r.output_tokens),
+    // A fully cached prompt was not read again, so it has no speed.
+    promptTps: fresh && ms ? fresh / (ms / 1000) : null,
+    decodeTps: num(r.decode_tok_s),
+    expertHit: num(r.hit_rate), expertPcie: num(r.pcie_share), expertSsd: num(r.ssd_share),
+    draftAccepted: ratio(num(r.drafts_accepted), num(r.drafts_offered)),
+  };
+}
+
+/** The `timings` object llama.cpp style servers put in their replies. */
+export function timingsToMetrics(t: any): Partial<Metrics> {
+  const prompt = num(t.prompt_n), cached = num(t.cache_n);
+  return {
+    at: Date.now(),
+    promptTokens: prompt === null ? null : prompt + (cached ?? 0), cachedTokens: cached, outputTokens: num(t.predicted_n),
+    promptTps: prompt ? num(t.prompt_per_second) : null, decodeTps: num(t.predicted_per_second),
+    draftAccepted: ratio(num(t.draft_n_accepted), num(t.draft_n)),
+  };
+}
+
+export const exists = (p: string) => fs.access(p).then(() => true, () => false);

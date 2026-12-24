@@ -1,0 +1,80 @@
+import path from "node:path";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, session, shell, Tray } from "electron";
+import { Quarry } from "../core/quarry.ts";
+import { createServer, listen } from "../core/server.ts";
+import { configHome } from "../core/util.ts";
+
+const dist = path.join(__dirname, "..");
+const icon = path.join(dist, "icon.png");
+const headless = process.argv.includes("--headless") || process.argv.includes("--hidden");
+let win: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let url = "";
+let quitting = false;
+
+app.setPath("userData", path.join(configHome(), "window"));
+app.setName("Quarry");
+// The interface is plain text and lines: leave all VRAM to the models.
+app.disableHardwareAcceleration();
+
+function show() {
+  if (win) { win.show(); win.focus(); return; }
+  win = new BrowserWindow({
+    width: 1080, height: 760, minWidth: 480, minHeight: 420, title: "Quarry", icon, autoHideMenuBar: true, backgroundColor: "#1b1b1a", show: false,
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  win.once("ready-to-show", () => win?.show());
+  win.on("closed", () => { win = null; });
+  win.webContents.setWindowOpenHandler(({ url: u }) => { if (u.startsWith("https://")) void shell.openExternal(u); return { action: "deny" }; });
+  win.webContents.on("will-navigate", (e, u) => { if (!u.startsWith(url)) e.preventDefault(); });
+  void win.loadURL(url);
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", show);
+  const q = new Quarry(configHome());
+  const server = createServer(q, { uiDir: path.join(dist, "ui") });
+
+  app.whenReady().then(async () => {
+    // Chromium installs its own handlers while starting: ours must come after, or a logout would leave the engine on.
+    for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, () => app.quit());
+    powerMonitor.on("shutdown", () => app.quit());
+    try {
+      await q.store.load();
+      url = `http://127.0.0.1:${await listen(server, q.store.config.port)}/`;
+      await q.start();
+    } catch (e) {
+      dialog.showErrorBox("Quarry non può partire", `${(e as Error).message}\n\nChiudi l'altro programma, oppure cambia "port" in ${q.store.file}.`);
+      quitting = true;
+      return app.exit(1);
+    }
+    session.defaultSession.setPermissionRequestHandler((_w, _p, done) => done(false));
+    ipcMain.handle("pick", async (_e, kind: string) => {
+      const r = await dialog.showOpenDialog(win!, { properties: [kind === "folder" ? "openDirectory" : "openFile"], filters: kind === "folder" ? [] : [{ name: "Modelli", extensions: ["gguf", "basalt", "json"] }, { name: "Tutti i file", extensions: ["*"] }] });
+      return r.canceled ? null : r.filePaths[0] ?? null;
+    });
+    Menu.setApplicationMenu(null);
+    try {
+      tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 22, height: 22 }));
+      tray.setToolTip("Quarry");
+      tray.setContextMenu(Menu.buildFromTemplate([
+        { label: "Apri Quarry", click: show }, { label: "Scarica il modello", click: () => void q.engine.unload().catch((e) => dialog.showErrorBox("Quarry", e.message)) },
+        { type: "separator" }, { label: "Esci", click: () => app.quit() },
+      ]));
+      tray.on("click", show);
+    } catch { tray = null; }
+    if (!headless) show();
+  });
+
+  // Closing the window keeps the service on for OpenCode; quitting frees the memory first.
+  app.on("window-all-closed", () => { if (!tray) app.quit(); });
+  app.on("before-quit", (e) => {
+    e.preventDefault(); // every time: only app.exit below ends Quarry, once the engine is off
+    if (quitting) return;
+    quitting = true;
+    server.closeAllConnections();
+    server.close();
+    void q.close().finally(() => app.exit(0));
+  });
+}

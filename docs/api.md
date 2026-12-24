@@ -1,0 +1,55 @@
+# Local API
+
+Base address: `http://127.0.0.1:7411`. Requests must come from this computer, and a browser page only from Quarry itself. Changes need `Content-Type: application/json`. Errors are `{"error":{"message","type","code"}}`.
+
+## Models
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/models` | Lists usable models. `status.value` is `loaded` or `unloaded`. |
+| `POST /v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/responses`, `/v1/embeddings` | Loads the request's `model` if needed, then passes the request to its engine. The engine decides which of these it supports. |
+| `POST /v1/images/generations` | The same for an image model. Accepts `prompt`, `size`, `n`, `steps`, `cfg`, `seed`, `negative_prompt`. |
+
+While a model loads, a streaming request receives `: loading` comments after 4 seconds. A failure after that arrives as an event with an `error` object. Before that, and for requests that do not stream, it is an HTTP error:
+
+| Code | Meaning |
+| --- | --- |
+| 404 | Unknown model |
+| 422 | Missing, corrupt or incomplete file |
+| 424 | Engine not installed |
+| 502 | The engine stopped while replying |
+| 503 | The engine did not load the model |
+| 507 | Not enough memory |
+
+## Status
+
+`GET /api/status` is made for small clients such as the OpenCode plugin. `version` changes if a field changes meaning.
+
+```json
+{
+  "version": 1, "status": "ready", "progress": null, "error": null, "warning": null, "inFlight": 0, "waiting": 0,
+  "model": { "id": "qwen4", "name": "Qwen4 35B", "moe": true },
+  "backend": { "id": "basalt", "name": "Basalt", "metrics": ["promptTps", "decodeTps", "expertHit"] },
+  "metrics": { "at": 1798119376000, "promptTps": 316, "decodeTps": 121.4, "expertHit": 0.645, "expertSsd": null },
+  "system": { "ram": { "usedMiB": 1, "totalMiB": 2, "availableMiB": 1 }, "gpus": [], "engine": { "ramMiB": 1, "vramMiB": 1 } }
+}
+```
+
+- `status`: `idle`, `loading`, `ready`, `stopping` or `error`.
+- `metrics` describe the last finished reply. `null` means not measured. `backend.metrics` lists what the engine can report at all.
+- `promptTps` counts only tokens that were read, not those reused from the cache. Shares go from 0 to 1.
+- `expertHit` is the share of expert lookups found in VRAM.
+
+## Control
+
+| Request | Body |
+| --- | --- |
+| `POST /api/load` | `{"model"}`. Answers when the model is ready. |
+| `POST /api/unload` | `{"force"}`. 409 while a reply is running, unless forced. |
+| `GET /api/state`, `GET /api/events` | Everything the interface shows, once or as an event stream. |
+| `GET /api/logs` | The engine's output. |
+| `POST /api/refresh` | Looks for models and engines again. |
+| `POST /api/models` | `{"path", "backend"}` |
+| `PATCH /api/models/ID` | `{"name", "backend", "options", "hidden"}` |
+| `DELETE /api/models/ID` | Removes it from the list. The file stays. |
+| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "syncOpencode", "port"}`. A new port applies after a restart. |

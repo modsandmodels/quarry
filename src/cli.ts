@@ -1,0 +1,18 @@
+/** Quarry without a window: `quarry --headless` or `node dist/cli.mjs`. */
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Quarry } from "./core/quarry.ts";
+import { createServer, listen } from "./core/server.ts";
+import { configHome } from "./core/util.ts";
+
+const q = new Quarry(configHome());
+await q.store.load();
+const server = createServer(q, { uiDir: path.join(path.dirname(fileURLToPath(import.meta.url)), "ui") });
+let port: number;
+// Take the port first: a second copy must not touch the first one's engine.
+try { port = await listen(server, q.store.config.port); } catch (e) { console.error((e as Error).message); process.exit(1); }
+await q.start();
+console.log(`Quarry è in ascolto su http://127.0.0.1:${port}`);
+let closing = false;
+const stop = async () => { if (closing) return; closing = true; server.closeAllConnections(); server.close(); await q.close(); process.exit(0); };
+for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, () => void stop());

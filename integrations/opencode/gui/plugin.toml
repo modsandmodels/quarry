@@ -1,0 +1,7 @@
+id = "quarry-metrics"
+name = "Quarry"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Speed, expert hits and memory of the local model"
+capabilities = ["network"]

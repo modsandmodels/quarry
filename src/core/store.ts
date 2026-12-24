@@ -1,0 +1,68 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import type { Options } from "./types.ts";
+import { UserError } from "./types.ts";
+import { writeAtomic } from "./util.ts";
+
+export interface SavedModel { id: string; path: string; name?: string; backend?: string; options?: Options; hidden?: boolean; added?: boolean }
+export interface Config {
+  port: number;
+  /** Folders scanned for models. */
+  modelDirs: string[];
+  /** Where each backend is installed. */
+  backends: Record<string, { path?: string }>;
+  /** Models added by hand, and changes to scanned ones. */
+  models: SavedModel[];
+  /** Unload after this many idle minutes; 0 keeps the model loaded. */
+  idleMinutes: number;
+  /** Keep OpenCode's model list up to date. */
+  syncOpencode: boolean;
+}
+
+export const DEFAULTS: Config = { port: 7411, modelDirs: [], backends: {}, models: [], idleMinutes: 0, syncOpencode: false };
+
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+export function validateConfig(c: Config): Config {
+  const fail = (m: string): never => { throw new UserError(m); };
+  if (!Number.isInteger(c.port) || c.port < 1024 || c.port > 65535) fail("La porta deve essere tra 1024 e 65535.");
+  if (!strings(c.modelDirs)) fail("L'elenco delle cartelle non è valido.");
+  if (!c.backends || typeof c.backends !== "object" || Array.isArray(c.backends)) fail("La configurazione dei backend non è valida.");
+  if (!Array.isArray(c.models) || !c.models.every((m) => m && typeof m.id === "string" && typeof m.path === "string")) fail("L'elenco dei modelli non è valido.");
+  if (typeof c.idleMinutes !== "number" || !(c.idleMinutes >= 0 && c.idleMinutes <= 10080)) fail("Il tempo di inattività non è valido.");
+  if (typeof c.syncOpencode !== "boolean") fail("L'opzione OpenCode non è valida.");
+  return c;
+}
+
+export class Store {
+  readonly file: string;
+  config: Config = structuredClone(DEFAULTS);
+  /** Set when the file on disk was unreadable; it is kept as a copy. */
+  warning?: string;
+  private queue: Promise<unknown> = Promise.resolve();
+  constructor(home: string) { this.file = path.join(home, "config.json"); }
+
+  async load(): Promise<void> {
+    const text = await fs.readFile(this.file, "utf8").catch((e) => { if (e.code === "ENOENT") return null; throw e; });
+    if (text === null) return;
+    try { this.config = validateConfig({ ...structuredClone(DEFAULTS), ...JSON.parse(text) }); }
+    catch (e) {
+      const copy = `${this.file}.corrotto-${Date.now()}`;
+      await fs.copyFile(this.file, copy);
+      this.warning = `La configurazione non era leggibile (${(e as Error).message}). Una copia è in ${copy}.`;
+    }
+  }
+
+  /** Changes are applied one at a time, and only once they are valid and on disk. */
+  update(change: (c: Config) => void): Promise<void> {
+    const next = this.queue.then(async () => {
+      const c = structuredClone(this.config);
+      change(c);
+      validateConfig(c);
+      await writeAtomic(this.file, JSON.stringify(c, null, 2) + "\n");
+      this.config = c;
+    });
+    this.queue = next.catch(() => {});
+    return next;
+  }
+}

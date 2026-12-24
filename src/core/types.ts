@@ -1,0 +1,119 @@
+/** Everything a backend has to tell Quarry. See docs/backends.md. */
+
+export type OptionValue = string | number | boolean;
+export type Options = Record<string, OptionValue>;
+
+export interface OptionSpec {
+  key: string;
+  label: string;
+  type: "number" | "text" | "select" | "switch" | "path";
+  default: OptionValue;
+  choices?: string[];
+  min?: number;
+  max?: number;
+  help?: string;
+}
+
+export interface Model {
+  id: string;
+  name: string;
+  path: string;
+  backend: string;
+  kind: "text" | "image";
+  options: Options;
+  sizeBytes: number;
+  /** Largest context the file declares, when it does. */
+  contextLength?: number;
+  /** true/false when the file says so, undefined when unknown. */
+  moe?: boolean;
+  vision?: boolean;
+  /** Why the model cannot be loaded, in words for the user. */
+  problem?: string;
+}
+
+/** Used when neither the user nor the file asks for less: a model's full context can need more memory than its weights. */
+const DEFAULT_CONTEXT = 65_536;
+
+/** The context the engine is started with, and the one clients are told. */
+export const contextOf = (m: Model): number => Number(m.options.context) || Math.min(m.contextLength ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT);
+
+/** Measured values only. null means the engine did not report it. */
+export interface Metrics {
+  at: number | null;
+  promptTps: number | null;
+  decodeTps: number | null;
+  promptTokens: number | null;
+  cachedTokens: number | null;
+  outputTokens: number | null;
+  /** Share (0..1) of routed experts found in VRAM. */
+  expertHit: number | null;
+  expertPcie: number | null;
+  expertSsd: number | null;
+  /** Share (0..1) of drafted tokens that were accepted. */
+  draftAccepted: number | null;
+  live: { busy: boolean; phase: string | null; decodeTps: number | null } | null;
+}
+
+export type MetricName = "promptTps" | "decodeTps" | "expertHit" | "expertPcie" | "expertSsd" | "draftAccepted";
+
+export interface Detection {
+  installed: boolean;
+  path?: string;
+  version?: string;
+  /** What to do when it is not installed. */
+  hint?: string;
+}
+
+export interface LaunchContext {
+  binary: string;
+  model: Model;
+  port: number;
+  options: Options;
+}
+
+export interface Launch {
+  command: string;
+  args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+}
+
+export interface Health {
+  ready: boolean;
+  /** 0..1 when the engine reports load progress. */
+  progress?: number;
+}
+
+export interface Backend {
+  id: string;
+  name: string;
+  description: string;
+  homepage: string;
+  kind: "text" | "image";
+  /** What to select in the settings: an executable or a folder. */
+  locate: "file" | "folder";
+  options: OptionSpec[];
+  /** Metrics this backend can report. Anything else is shown as not available. */
+  metrics: MetricName[];
+  /** The engine can run a model larger than free memory (it reads the rest from disk). */
+  overflowsToDisk: boolean;
+  accepts(path: string): boolean;
+  detect(configuredPath?: string): Promise<Detection>;
+  launch(ctx: LaunchContext): Launch;
+  health(baseUrl: string): Promise<Health>;
+  readMetrics?(baseUrl: string): Promise<Partial<Metrics>>;
+}
+
+export const NO_METRICS: Metrics = {
+  at: null, promptTps: null, decodeTps: null, promptTokens: null, cachedTokens: null, outputTokens: null,
+  expertHit: null, expertPcie: null, expertSsd: null, draftAccepted: null, live: null,
+};
+
+/** An error whose message is meant for the user. */
+export class UserError extends Error {
+  readonly status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}

@@ -1,0 +1,98 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import { isWindows, run } from "./util.ts";
+
+export interface Gpu { name: string; usedMiB: number; totalMiB: number; utilization: number | null; temperature: number | null }
+export interface SystemInfo {
+  ram: { usedMiB: number; totalMiB: number; availableMiB: number };
+  /** Dedicated GPUs whose driver reports memory; empty when none can be read. */
+  gpus: Gpu[];
+  /** Memory held by the engine's own processes. */
+  engine: { ramMiB: number | null; vramMiB: number | null } | null;
+}
+
+const MiB = 1 << 20;
+const field = (s: string | undefined) => { const n = Number.parseFloat(s ?? ""); return Number.isFinite(n) ? n : null; };
+
+export async function readRam(): Promise<SystemInfo["ram"]> {
+  const totalMiB = os.totalmem() / MiB;
+  let availableMiB = os.freemem() / MiB;
+  if (process.platform === "linux") {
+    const m = /^MemAvailable:\s+(\d+)/m.exec(await fs.readFile("/proc/meminfo", "utf8").catch(() => ""));
+    if (m) availableMiB = Number(m[1]) / 1024;
+  }
+  return { totalMiB, availableMiB, usedMiB: totalMiB - availableMiB };
+}
+
+let noNvidia = 0;
+async function nvidia(args: string[]): Promise<string[][]> {
+  if (Date.now() < noNvidia) return [];
+  const out = await run("nvidia-smi", [...args, "--format=csv,noheader,nounits"], 2500);
+  if (out === null) { noNvidia = Date.now() + 30_000; return []; }
+  return out.split("\n").filter(Boolean).map((l) => l.split(",").map((s) => s.trim()));
+}
+
+async function amdgpu(): Promise<Gpu[]> {
+  if (process.platform !== "linux") return [];
+  const out: Gpu[] = [];
+  for (const card of await fs.readdir("/sys/class/drm").catch(() => [] as string[])) {
+    if (!/^card\d+$/.test(card)) continue;
+    const read = async (f: string) => field(await fs.readFile(`/sys/class/drm/${card}/device/${f}`, "utf8").catch(() => ""));
+    const total = await read("mem_info_vram_total"), used = await read("mem_info_vram_used");
+    // Integrated GPUs only expose a small carve-out of system RAM.
+    if (total && used !== null && total >= 4096 * MiB)
+      out.push({ name: `AMD ${card}`, usedMiB: used / MiB, totalMiB: total / MiB, utilization: await read("gpu_busy_percent"), temperature: null });
+  }
+  return out;
+}
+
+export async function readGpus(): Promise<Gpu[]> {
+  const rows = await nvidia(["--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu"]);
+  const gpus = rows.flatMap((r): Gpu[] => {
+    const used = field(r[1]), total = field(r[2]);
+    return used === null || !total ? [] : [{ name: r[0] ?? "GPU", usedMiB: used, totalMiB: total, utilization: field(r[3]), temperature: field(r[4]) }];
+  });
+  return [...gpus, ...await amdgpu()];
+}
+
+/** The process and all its descendants. */
+export async function processTree(root: number): Promise<number[]> {
+  const children = new Map<number, number[]>();
+  const add = (pid: number, ppid: number) => children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+  if (process.platform === "linux") {
+    await Promise.all((await fs.readdir("/proc")).filter((n) => /^\d+$/.test(n)).map(async (n) => {
+      const s = await fs.readFile(`/proc/${n}/stat`, "utf8").catch(() => "");
+      const ppid = s.slice(s.lastIndexOf(")") + 2).split(" ")[1];
+      if (ppid) add(Number(n), Number(ppid));
+    }));
+  } else if (isWindows) {
+    const out = await run("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | % { \"$($_.ProcessId) $($_.ParentProcessId)\" }"], 8000);
+    for (const l of (out ?? "").split(/\r?\n/)) { const [a, b] = l.split(" ").map(Number); if (a && b) add(a, b); }
+  } else {
+    for (const l of (await run("ps", ["-axo", "pid=,ppid="]) ?? "").split("\n")) { const [a, b] = l.trim().split(/\s+/).map(Number); if (a && b) add(a, b); }
+  }
+  const out = [root];
+  for (let i = 0; i < out.length; i++) out.push(...(children.get(out[i]!) ?? []));
+  return out;
+}
+
+async function engineMemory(root: number): Promise<SystemInfo["engine"]> {
+  // Walking processes on Windows costs a PowerShell start; the totals are enough there.
+  const pids = isWindows ? [root] : await processTree(root);
+  let ram: number | null = null;
+  if (process.platform === "linux") {
+    ram = 0;
+    for (const p of pids) {
+      const m = /^VmRSS:\s+(\d+)/m.exec(await fs.readFile(`/proc/${p}/status`, "utf8").catch(() => ""));
+      ram += m ? Number(m[1]) / 1024 : 0;
+    }
+  }
+  const apps = await nvidia(["--query-compute-apps=pid,used_memory"]);
+  const mine = apps.filter((r) => pids.includes(Number(r[0]))).map((r) => field(r[1])).filter((v) => v !== null);
+  return { ramMiB: ram, vramMiB: mine.length ? mine.reduce((a, b) => a + b, 0) : null };
+}
+
+export async function readSystem(enginePid?: number): Promise<SystemInfo> {
+  const [ram, gpus, engine] = await Promise.all([readRam(), readGpus(), enginePid ? engineMemory(enginePid) : null]);
+  return { ram, gpus, engine };
+}

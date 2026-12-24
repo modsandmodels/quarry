@@ -1,0 +1,62 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Model } from "./types.ts";
+import { contextOf, UserError } from "./types.ts";
+import { writeAtomic } from "./util.ts";
+
+const PROVIDER = "quarry";
+export const opencodeDir = () => process.env.QUARRY_OPENCODE_DIR ?? path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"), "opencode");
+
+function entry(m: Model) {
+  const context = contextOf(m);
+  return {
+    name: m.name,
+    // Without a limit OpenCode asks for 32000 output tokens, which a small context refuses.
+    limit: { context, output: Math.min(32000, Math.floor(context / 4)) },
+    capabilities: { tools: true, temperature: true, input: m.vision ? ["text", "image"] : ["text"], output: ["text"] },
+  };
+}
+
+async function read(): Promise<{ file: string; text: string; conf: any }> {
+  const dir = opencodeDir();
+  if (await fs.access(path.join(dir, "opencode.jsonc")).then(() => true, () => false))
+    throw new UserError("OpenCode usa opencode.jsonc: Quarry non lo modifica per non perdere i commenti. Aggiungi il provider a mano (vedi docs/opencode.md).", 409);
+  const file = path.join(dir, "opencode.json");
+  const text = await fs.readFile(file, "utf8").catch((e) => { if (e.code === "ENOENT") return ""; throw e; });
+  let conf: any;
+  try { conf = text.trim() ? JSON.parse(text) : { $schema: "https://opencode.ai/config.json" }; }
+  catch { throw new UserError(`${file} contiene commenti o errori: Quarry non lo modifica.`, 409); }
+  if (!conf || typeof conf !== "object" || Array.isArray(conf)) throw new UserError(`${file} non è un oggetto JSON.`, 409);
+  if (conf.providers !== undefined && (typeof conf.providers !== "object" || !conf.providers || Array.isArray(conf.providers))) throw new UserError(`"providers" in ${file} non è valido.`, 409);
+  return { file, text, conf };
+}
+
+/** Only the "quarry" provider is written. Everything else in the file is kept as it is. */
+export async function syncOpencode(models: Model[], port: number): Promise<boolean> {
+  const { file, text, conf } = await read();
+  const usable = models.filter((m) => m.kind === "text" && !m.problem);
+  const next = {
+    ...conf,
+    providers: {
+      ...conf.providers,
+      [PROVIDER]: {
+        name: "Quarry", package: "@opencode/ai/providers/openai-compatible",
+        // Loading a large model can take minutes before the first byte.
+        settings: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "quarry", headerTimeout: false },
+        models: Object.fromEntries(usable.map((m) => [m.id, entry(m)])),
+      },
+    },
+  };
+  if (JSON.stringify(next) === JSON.stringify(conf)) return false;
+  if (text && !(await fs.access(`${file}.prima-di-quarry`).then(() => true, () => false))) await fs.writeFile(`${file}.prima-di-quarry`, text, { mode: 0o600 });
+  await writeAtomic(file, JSON.stringify(next, null, 2) + "\n");
+  return true;
+}
+
+export async function removeFromOpencode(): Promise<void> {
+  const { file, conf } = await read();
+  if (!conf.providers?.[PROVIDER]) return;
+  delete conf.providers[PROVIDER];
+  await writeAtomic(file, JSON.stringify(conf, null, 2) + "\n");
+}

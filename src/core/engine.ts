@@ -1,0 +1,226 @@
+import type { Backend, Launch, Metrics, Model } from "./types.ts";
+import { NO_METRICS, UserError } from "./types.ts";
+import { EngineProcess } from "./process.ts";
+import { freePort, sleep } from "./util.ts";
+
+export type Status = "idle" | "loading" | "ready" | "stopping" | "error";
+export interface EngineState {
+  status: Status;
+  model: string | null;
+  backend: string | null;
+  progress: number | null;
+  error: string | null;
+  /** Something the user should know about the loaded model. */
+  warning: string | null;
+  since: number;
+  inFlight: number;
+  waiting: number;
+}
+
+export interface Prepared { model: Model; backend: Backend; binary: string; launch(port: number): Launch }
+export interface Lease { baseUrl: string; model: Model; backend: Backend; signal: AbortSignal; release(): void }
+
+export interface EngineDeps {
+  /** Check everything that can be checked before the running model is touched. Throws UserError. */
+  prepare(id: string): Promise<Prepared>;
+  /** Check free memory once the previous model is gone. Throws, or returns a warning. */
+  checkMemory(p: Prepared): Promise<string | null>;
+  pidFile: string;
+  onChange(): void;
+  loadTimeoutMs?: number;
+  graceMs?: number;
+}
+
+interface Ticket { id: string; grant(l: Lease): void; reject(e: Error): void; done: boolean }
+interface Running { prepared: Prepared; process: EngineProcess; baseUrl: string; dead: AbortController }
+
+/**
+ * Owns the one engine process. Requests queue in order: those for the loaded model run together, and one for
+ * another model waits for the running requests, then swaps. A steady stream for one model cannot starve another.
+ */
+export class Engine {
+  state: EngineState = { status: "idle", model: null, backend: null, progress: null, error: null, warning: null, since: Date.now(), inFlight: 0, waiting: 0 };
+  metrics: Metrics = NO_METRICS;
+  readonly logs: string[] = [];
+  lastUsed = Date.now();
+  private readonly deps: EngineDeps;
+  private running: Running | null = null;
+  private queue: Ticket[] = [];
+  private pumping = false;
+  private closed = false;
+  private abortLoad: AbortController | null = null;
+
+  constructor(deps: EngineDeps) { this.deps = deps; }
+
+  get pid(): number | undefined { return this.running?.process.pid; }
+
+  private set(p: Partial<EngineState>) {
+    if (p.status && p.status !== this.state.status) p.since = Date.now();
+    this.state = { ...this.state, ...p, waiting: this.queue.length };
+    this.deps.onChange();
+  }
+
+  log(line: string) {
+    this.logs.push(line.slice(0, 4000));
+    if (this.logs.length > 600) this.logs.splice(0, this.logs.length - 500);
+  }
+
+  acquire(id: string, signal?: AbortSignal): Promise<Lease> {
+    return new Promise((resolve, reject) => {
+      if (this.closed) return reject(new UserError("Quarry si sta chiudendo.", 503));
+      if (signal?.aborted) return reject(new UserError("Richiesta annullata.", 499));
+      const ticket: Ticket = { id, done: false, grant: resolve, reject };
+      signal?.addEventListener("abort", () => {
+        if (ticket.done) return;
+        this.settle(ticket, () => reject(new UserError("Richiesta annullata.", 499)));
+      }, { once: true });
+      this.queue.push(ticket);
+      this.set({});
+      void this.pump();
+    });
+  }
+
+  /** Load a model without sending a request. */
+  async load(id: string): Promise<void> { (await this.acquire(id)).release(); }
+
+  private settle(t: Ticket, f: () => void) {
+    t.done = true;
+    this.queue = this.queue.filter((q) => q !== t);
+    f();
+    this.set({});
+  }
+
+  private async pump(): Promise<void> {
+    if (this.pumping) return;
+    this.pumping = true;
+    try {
+      for (let t = this.queue[0]; t && !this.closed; t = this.queue[0]) {
+        const r = this.running;
+        if (r && this.state.status === "ready" && r.prepared.model.id === t.id) {
+          const ticket = t;
+          this.settle(ticket, () => ticket.grant(this.lease(r)));
+          continue;
+        }
+        if (this.state.inFlight > 0) return; // the last release pumps again
+        const id = t.id;
+        try { await this.swap(id); }
+        catch (e) {
+          // Everyone waiting for this model gets the reason; nobody retries in a loop.
+          for (const q of this.queue.filter((q) => q.id === id)) this.settle(q, () => q.reject(e as Error));
+        }
+      }
+    } finally { this.pumping = false; }
+  }
+
+  private lease(r: Running): Lease {
+    let open = true;
+    this.lastUsed = Date.now();
+    this.state.inFlight++;
+    return {
+      baseUrl: r.baseUrl, model: r.prepared.model, backend: r.prepared.backend, signal: r.dead.signal,
+      release: () => {
+        if (!open) return;
+        open = false;
+        this.lastUsed = Date.now();
+        this.set({ inFlight: this.state.inFlight - 1 });
+        void this.pump();
+      },
+    };
+  }
+
+  private async swap(id: string): Promise<void> {
+    const prepared = await this.deps.prepare(id); // the current model keeps running if this throws
+    await this.stopRunning();
+    if (this.closed) throw new UserError("Quarry si sta chiudendo.", 503);
+    const { model, backend } = prepared;
+    this.metrics = NO_METRICS;
+    this.logs.length = 0;
+    const abort = this.abortLoad = new AbortController();
+    this.set({ status: "loading", model: model.id, backend: backend.id, progress: null, error: null, warning: null });
+    let proc: EngineProcess | null = null;
+    try {
+      const warning = await this.deps.checkMemory(prepared);
+      const port = await freePort();
+      const launch = prepared.launch(port);
+      this.log(`$ ${[launch.command, ...launch.args].join(" ")}`);
+      const p = proc = new EngineProcess(launch, port, this.deps.pidFile, (l) => this.log(l));
+      const r: Running = this.running = { prepared, process: p, baseUrl: `http://127.0.0.1:${port}`, dead: new AbortController() };
+      void p.exited.then(() => this.onExit(r));
+      const deadline = Date.now() + (this.deps.loadTimeoutMs ?? 30 * 60_000);
+      for (;;) {
+        if (abort.signal.aborted) throw new UserError("Caricamento annullato.", 503);
+        if (p.exitText) throw new UserError(`${backend.name} non ha caricato ${model.name}: ${p.exitText}.${this.lastError()}`, 503);
+        const h = await backend.health(r.baseUrl).catch(() => ({ ready: false, progress: undefined }));
+        if (h.ready && !p.exitText && !abort.signal.aborted) break;
+        if (h.progress !== undefined && h.progress !== this.state.progress) this.set({ progress: h.progress });
+        if (Date.now() > deadline) throw new UserError(`${model.name} non è pronto dopo troppo tempo.`, 504);
+        await sleep(150);
+      }
+      this.set({ status: "ready", progress: null, warning });
+      this.lastUsed = Date.now();
+    } catch (e) {
+      this.running = null;
+      await proc?.stop(this.deps.graceMs);
+      this.set({ status: abort.signal.aborted ? "idle" : "error", model: abort.signal.aborted ? null : model.id, progress: null, error: abort.signal.aborted ? null : (e as Error).message });
+      throw e;
+    } finally { this.abortLoad = null; }
+  }
+
+  /** The engine's own words about a failure, when it said any. */
+  private lastError(): string {
+    const line = this.logs.slice(1).findLast((l) => /error|failed|fatal|cannot|unable|out of memory|refus/i.test(l)) ?? this.logs.slice(1).at(-1);
+    return line ? ` ${line.trim().slice(0, 300)}` : "";
+  }
+
+  private onExit(r: Running) {
+    r.dead.abort(new Error("Il motore si è chiuso."));
+    if (this.running !== r || this.state.status !== "ready") return;
+    this.running = null;
+    void r.process.stop(0); // children the engine may have left
+    this.set({ status: "error", error: `${r.prepared.backend.name} si è chiuso durante l'uso: ${r.process.exitText}.${this.lastError()}` });
+    void this.pump();
+  }
+
+  private async stopRunning(): Promise<void> {
+    const r = this.running;
+    if (!r) return;
+    this.set({ status: "stopping" });
+    this.running = null;
+    await r.process.stop(this.deps.graceMs);
+  }
+
+  /** Free the memory. With requests running it refuses, unless forced. */
+  async unload(force = false): Promise<void> {
+    if (this.state.inFlight > 0 && !force) throw new UserError("Il modello sta rispondendo. Attendi la fine o forza lo scaricamento.", 409);
+    if (this.abortLoad) { this.abortLoad.abort(); while (this.abortLoad) await sleep(20); return; }
+    if (this.pumping) throw new UserError("Cambio modello in corso.", 409);
+    this.pumping = true;
+    try {
+      await this.stopRunning();
+      this.metrics = NO_METRICS;
+      this.set({ status: "idle", model: null, backend: null, error: null, warning: null, progress: null });
+    } finally { this.pumping = false; }
+    void this.pump();
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.abortLoad?.abort();
+    for (const t of [...this.queue]) this.settle(t, () => t.reject(new UserError("Quarry si sta chiudendo.", 503)));
+    while (this.abortLoad) await sleep(20);
+    await this.stopRunning();
+    this.set({ status: "idle", model: null, backend: null });
+  }
+
+  async refreshMetrics(): Promise<void> {
+    const r = this.running;
+    if (!r || this.state.status !== "ready" || !r.prepared.backend.readMetrics) return;
+    const m = await r.prepared.backend.readMetrics(r.baseUrl).catch(() => null);
+    if (m && this.running === r) this.metrics = { ...NO_METRICS, ...m };
+  }
+
+  /** Metrics found in a reply, for engines without a metrics endpoint. */
+  reportMetrics(lease: Lease, m: Partial<Metrics>) {
+    if (this.running?.baseUrl === lease.baseUrl && !lease.backend.readMetrics) { this.metrics = { ...NO_METRICS, ...m }; this.deps.onChange(); }
+  }
+}

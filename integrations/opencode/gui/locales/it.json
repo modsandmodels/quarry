@@ -1,0 +1,6 @@
+{
+  "prompt": "Velocità prompt", "decode": "Velocità decode", "expertHit": "Expert trovati in VRAM", "expertPcie": "Expert via PCIe", "expertSsd": "Expert dal disco", "draftAccepted": "Draft accettati",
+  "unavailable": "Non disponibile", "notMoe": "Non è un MoE", "waiting": "In attesa di una risposta", "ram": "RAM", "vram": "VRAM", "engineRam": "RAM del motore", "engineVram": "VRAM del motore",
+  "offline": "Quarry non è aperto", "offlineHint": "Apri Quarry per vedere il modello locale.", "idle": "Nessun modello caricato", "idleHint": "Manda un messaggio con un modello Quarry per caricarlo.",
+  "loading": "Caricamento", "ready": "Pronto", "busy": "Sta rispondendo", "stopping": "Scaricamento", "error": "Fermo", "toggle": "Quarry: mostra le metriche", "last": "Ultima risposta"
+}

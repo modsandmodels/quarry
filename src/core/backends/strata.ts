@@ -1,0 +1,29 @@
+import path from "node:path";
+import type { Backend } from "../types.ts";
+import { isWindows, splitArgs } from "../util.ts";
+import { EXTRA, exists, healthStatus, tieredMetrics } from "./shared.ts";
+
+const PYTHON = isWindows ? "terminal/.venv/Scripts/python.exe" : "terminal/.venv/bin/python";
+const SERVER = "terminal/serve/server.py";
+
+/** Strata's own setup writes one strata-<model>.json per model; that file is the model Quarry loads. */
+export const strata: Backend = {
+  id: "strata", name: "Strata", kind: "text", locate: "folder", overflowsToDisk: true,
+  description: "Modelli MoE su GPU NVIDIA, AMD e Intel. I modelli si preparano con il setup di Strata.",
+  homepage: "https://github.com/Niko1221/Strata",
+  metrics: ["promptTps", "decodeTps", "expertHit", "expertPcie", "expertSsd", "draftAccepted"],
+  options: [EXTRA],
+  accepts: (p) => /^strata-.+\.json$/i.test(path.basename(p)),
+  async detect(root) {
+    if (!root) return { installed: false, hint: "Installa Strata dal sorgente e indica la sua cartella." };
+    for (const f of [SERVER, PYTHON])
+      if (!(await exists(path.join(root, f)))) return { installed: false, hint: `Manca ${f} in ${root}. Esegui prima il setup di Strata.` };
+    return { installed: true, path: root };
+  },
+  launch: ({ binary: root, model, port, options }) => ({
+    command: path.join(root, PYTHON), cwd: root,
+    args: [path.join(root, SERVER), "--engine", "strata", "--config", model.path, "--port", String(port), ...splitArgs(String(options.extraArgs))],
+  }),
+  health: healthStatus,
+  readMetrics: tieredMetrics,
+};
