@@ -49,7 +49,7 @@ scripts/install-linux.sh   # menu entry and icon for the AppImage
 npm run dist:win      # installer and zip; on Linux this needs Wine
 ```
 
-[API](docs/api.md) · [Backends](docs/backends.md) · [OpenCode](docs/opencode.md)
+[Changelog](CHANGELOG.md) · [API](docs/api.md) · [Backends](docs/backends.md) · [OpenCode](docs/opencode.md)
 
 ## License
 

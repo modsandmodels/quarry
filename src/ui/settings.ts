@@ -17,7 +17,7 @@ export function settings() {
   <h2>Hugging Face</h2><div class="list">${row(s.hub.user ? `Accesso eseguito come ${esc(s.hub.user)}` : "Accesso non eseguito", "Serve solo per i modelli privati o con condizioni da accettare.", s.hub.user ? button("hubLogout", "", "Esci") : button("hubLogin", "", "Accedi"))}</div>
   <h2>Funzionamento</h2><div class="list">${c.autostart === null ? "" : row("Avvia Quarry con il computer", "Parte nel vassoio, senza finestra e senza caricare modelli: il primo si carica al primo messaggio.", `<input id="autostart" type="checkbox" data-set="autostart" ${c.autostart ? "checked" : ""}>`, null, "autostart")}
   ${row("Scarica il modello se non lo usi", "Libera VRAM e RAM. Il messaggio successivo lo ricarica.", `<select id="idle" data-set="idleMinutes" style="width:auto">${idle}</select>`, null, "idle")}</div>
-  <h2>API locale</h2><p><code>http://127.0.0.1:${location.port}/v1</code></p><p class="dim small">Compatibile con OpenAI e raggiungibile solo da questo computer.</p>`);
+  <h2>API locale</h2><p><code>http://127.0.0.1:${location.port}/v1</code></p><p class="dim small">Compatibile con OpenAI e raggiungibile solo da questo computer.</p><p class="dim small" style="margin-top:32px">Quarry ${esc(s.version)}</p>`);
 }
 
 /** Which agent sees which model, all in one table. */

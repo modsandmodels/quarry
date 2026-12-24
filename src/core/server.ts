@@ -9,6 +9,7 @@ import { isOwnUser } from "./peer.ts";
 import type { Quarry } from "./quarry.ts";
 import type { Lease } from "./engine.ts";
 import { contextOf, UserError } from "./types.ts";
+import { VERSION } from "./version.ts";
 
 const TEXT_PATHS = new Set(["/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses", "/v1/embeddings"]);
 const IMAGE_PATHS = new Set(["/v1/images/generations"]);
@@ -68,7 +69,7 @@ export function findTimings(tail: string): unknown {
 export function snapshot(q: Quarry) {
   const c = q.store.config;
   return {
-    engine: q.engine.state, metrics: q.engine.metrics, system: q.system,
+    version: VERSION, engine: q.engine.state, metrics: q.engine.metrics, system: q.system,
     drawing: q.studio.current, drawn: q.studio.last, pictures: { version: q.studio.version, dir: q.gallery.dir, trash: q.gallery.trash !== null },
     models: q.models, notices: q.notices, downloads: q.downloads.list(), hub: { user: q.hub.user },
     agents: agents.map((a) => ({ id: a.id, name: a.name, found: q.agentsFound[a.id] ?? false, error: q.agentErrors[a.id] ?? null, ...c.agents[a.id] })), guideError: q.agentErrors.guide ?? null,
@@ -331,7 +332,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
         res.end(guideText(q.backends, q.port ?? q.store.config.port));
         return;
       }
-      if (req.method === "GET" && url.pathname === "/health") return send(res, 200, { status: "ok", service: "quarry" });
+      if (req.method === "GET" && url.pathname === "/health") return send(res, 200, { status: "ok", service: "quarry", version: VERSION });
       if (req.method === "GET" && uiDir) {
         const root = path.resolve(uiDir), file = path.join(root, path.normalize(url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname)));
         if (file.startsWith(root + path.sep) && await fs.stat(file).then((s) => s.isFile(), () => false)) {
