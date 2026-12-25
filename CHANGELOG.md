@@ -2,6 +2,11 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.5.1 - 2026-12-25
+
+- MiniMax-H3-Image is for English descriptions, and the window now says so. The Italian sentence added in 1.5.0 is gone: on harder subjects it failed about half the time.
+- Short English descriptions are put inside a longer English sentence. In a test with the same seeds, 11 out of 12 were drawn as asked, against 5 without it.
+
 ## 1.5.0 - 2026-12-25
 
 - Quarry recognises thirteen families of image models by their weights and offers the sizes their makers publish. A `.safetensors` that declares its own size is believed; for any other model the common sizes are offered, and the window says so.

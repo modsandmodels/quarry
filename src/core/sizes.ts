@@ -19,7 +19,7 @@ const between = (min: number, max: number, side = MAX_SIDE) => CATALOG.filter((s
 /** For models nobody told Quarry about: common sizes, not a claim about the model. */
 export const COMMON = between(0, 4);
 
-interface Family { name: string; step: number; sizes: string[]; source: string; /** The only CFG a distilled model works with. */ cfg?: number; /** It misses the point of short Italian descriptions: see prompt.ts. */ framed?: boolean }
+interface Family { name: string; step: number; sizes: string[]; source: string; /** The only CFG a distilled model works with. */ cfg?: number; /** It wants English, and misses the point of short descriptions: see prompt.ts. */ framed?: boolean }
 /**
  * Only families whose makers say in writing which sizes they are made for. Where versions that share one structure
  * differ, the sizes good for all of them. `step` is what the engine rounds sides up to.

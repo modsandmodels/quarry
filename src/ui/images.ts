@@ -33,7 +33,7 @@ async function reload() {
 export function images() {
   const list = state!.models.filter((m) => m.kind === "image"), d = state!.drawing;
   put("view", `<h2>Immagini</h2><form id="draw"><div class="form"><label>Modello<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>
-  <label>Formato<select name="size"></select></label><label class="wide">Descrizione<textarea name="prompt" rows="4" required></textarea></label></div>
+  <label>Formato<select name="size"></select></label><label class="wide"><span id="promptLabel">Descrizione</span><textarea name="prompt" rows="4" required></textarea></label></div>
   <div class="row"><button class="primary" id="drawButton" data-key="draw">Genera</button>${button("sizes", "", "Formati", "quiet")}${button("editImage", "", "Opzioni", "quiet")}<span class="grow"></span><span class="dim" id="expected" role="status"></span></div>
   <div class="row folder"><span class="dim small clip" id="folder"></span>${button("folder", "", "Cambia", "quiet")}</div><p class="dim small">Il modello di testo viene scaricato e torna al messaggio successivo.</p></form>
   <div id="drawing" hidden><div class="row"><span class="grow" id="drawPhase"></span>${button("cancelDraw", "", "Annulla")}</div><div class="load" id="drawBar" role="progressbar" aria-label="Generazione dell'immagine" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="row loadinfo"><strong class="grow" id="drawPercent"></strong><span class="dim" id="drawEta"></span></div></div>
@@ -73,6 +73,7 @@ const written = (s: string) => s.replace("x", " × ");
 
 /** The sizes of the chosen model. What was picked last stays, or the closest to it that this model shows. */
 function fillSizes(form: HTMLFormElement) {
+  $("promptLabel").textContent = chosenModel(form)?.sizes?.framed ? "Descrizione, in inglese: questo modello capisce male l'italiano" : "Descrizione";
   const el = form.elements.namedItem("size") as HTMLSelectElement, shown = chosenModel(form)?.sizes?.shown ?? [], key = shown.join();
   if (el.dataset.of === key || el.matches(":open")) return;
   el.dataset.of = key;
