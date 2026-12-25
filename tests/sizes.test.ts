@@ -76,3 +76,20 @@ test("scelta per modello: aggiunti, nascosti, eliminati, ricordati al riavvio", 
   assert.deepEqual(await sizes(), first);
   assert.equal("sizes" in s.q.store.config.models.find((m) => m.id === id)!, false);
 });
+
+test("ultimo formato: uno per modello, ricordato al riavvio, mai uno impossibile", async (t) => {
+  const s = await studio(t, { testo: {} }), file = path.join(s.dir, "h3.safetensors"), other = path.join(s.dir, "boh.safetensors");
+  await fs.writeFile(file, weights(H3)); await fs.writeFile(other, weights({}));
+  const { id } = (await s.call("/api/models", { path: file })).json, { id: id2 } = (await s.call("/api/models", { path: other })).json;
+  const last = async () => { const all = (await s.call("/api/state")).json.models; return [id, id2].map((i) => all.find((x: any) => x.id === i).sizes.last); }, set = async (m: string, b: object) => (await s.call(`/api/models/${m}`, b, "PATCH")).status;
+  assert.deepEqual(await last(), [null, null]);
+  assert.deepEqual([await set(id, { size: "2048x2048" }), await set(id2, { size: "1360x768" })], [200, 200]);
+  assert.deepEqual(await last(), ["2048x2048", "1360x768"]);
+  for (const size of ["1040x1024", "9000x64", "", 5, null]) assert.equal(await set(id, { size }), 400, String(size));
+  assert.equal(await set("testo", { size: "1024x1024" }), 400);
+  await set(id, { sizes: { added: [], hidden: ["2048x2048"] } }); await set(id, { sizes: null }); await set(id, { options: { steps: 6 } });
+  assert.deepEqual(await last(), ["2048x2048", "1360x768"]);
+  const again = new Store(s.home); await again.load();
+  assert.deepEqual([id, id2].map((i) => again.config.models.find((m) => m.id === i)!.size), ["2048x2048", "1360x768"]);
+  assert.equal(sizesOf({}, undefined, "rotto").last, null);
+});

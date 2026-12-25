@@ -6,7 +6,7 @@ import type { Options } from "./types.ts";
 import { UserError } from "./types.ts";
 import { writeAtomic } from "./util.ts";
 
-export interface SavedModel { id: string; path: string; name?: string; backend?: string; options?: Options; hidden?: boolean; added?: boolean; sizes?: SizeChoice }
+export interface SavedModel { id: string; path: string; name?: string; backend?: string; options?: Options; hidden?: boolean; added?: boolean; sizes?: SizeChoice; /** The size last picked for it. */ size?: string }
 export interface Config {
   port: number;
   /** Folders scanned for models. */

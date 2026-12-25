@@ -9,6 +9,8 @@ let items: Picture[] = [], loadedVersion = -1, loading = false;
 const chosen = new Set<string>();
 let anchor: string | null = null, seenResult = 0, open: string | null = null;
 const draft: Record<string, string> = {};
+/** The size picked for each model since the window opened; Quarry keeps it for the next time. */
+const picked: Record<string, string> = {};
 /** A folder for the next picture only. */
 let once: string | null = null;
 
@@ -45,7 +47,7 @@ export function images() {
     for (const el of form.querySelectorAll<HTMLSelectElement | HTMLTextAreaElement>("[name]")) {
       if (draft[el.name] !== undefined) el.value = draft[el.name]!;
       if (el instanceof HTMLSelectElement && el.selectedIndex < 0) el.selectedIndex = 0; // that model is gone
-      el.oninput = () => { draft[el.name] = el.value; if (el.name === "model") fillSizes(form); void expect(form); };
+      el.oninput = () => { draft[el.name] = el.value; if (el.name === "model") fillSizes(form); if (el.name === "size") remember(form); void expect(form); };
     }
   }
   fillSizes(form);
@@ -71,14 +73,21 @@ export function images() {
 const chosenModel = (form: HTMLFormElement): Model | undefined => state!.models.find((m) => m.id === (form.elements.namedItem("model") as HTMLSelectElement).value);
 const written = (s: string) => s.replace("x", " × ");
 
-/** The sizes of the chosen model. What was picked last stays, or the closest to it that this model shows. */
+function remember(form: HTMLFormElement) {
+  const id = chosenModel(form)?.id, size = (form.elements.namedItem("size") as HTMLSelectElement).value;
+  if (!id || !size || picked[id] === size) return;
+  picked[id] = size;
+  void call("PATCH", `/api/models/${encodeURIComponent(id)}`, { size }).catch((e) => toast((e as Error).message));
+}
+
+/** The sizes of the chosen model, on the one last picked for it, or the closest to it that the model still shows. */
 function fillSizes(form: HTMLFormElement) {
   $("promptLabel").textContent = chosenModel(form)?.sizes?.framed ? "Descrizione, in inglese: questo modello capisce male l'italiano" : "Descrizione";
-  const el = form.elements.namedItem("size") as HTMLSelectElement, shown = chosenModel(form)?.sizes?.shown ?? [], key = shown.join();
+  const el = form.elements.namedItem("size") as HTMLSelectElement, m = chosenModel(form), shown = m?.sizes?.shown ?? [], key = [m?.id, ...shown].join();
   if (el.dataset.of === key || el.matches(":open")) return;
   el.dataset.of = key;
   el.innerHTML = grouped(shown).map(([g, list]) => `<optgroup label="${g}">${list.map((s) => `<option value="${s}">${written(s)} <span class="dim">&nbsp;${ratio(s)}</span></option>`).join("")}</optgroup>`).join("");
-  const want = draft.size ?? "1024x1024", [w, h] = sides(want), far = (s: string) => Math.abs(Math.log(pixels(s) / pixels(want))) + 3 * Math.abs(Math.log(sides(s)[0] / sides(s)[1] / (w / h)));
+  const want = picked[m?.id ?? ""] ?? m?.sizes?.last ?? "1024x1024", [w, h] = sides(want), far = (s: string) => Math.abs(Math.log(pixels(s) / pixels(want))) + 3 * Math.abs(Math.log(sides(s)[0] / sides(s)[1] / (w / h)));
   if (shown.length) el.value = shown.includes(want) ? want : shown.reduce((a, b) => (far(b) < far(a) ? b : a));
 }
 
@@ -240,13 +249,14 @@ export const imageActions: Record<string, (arg: string) => unknown> = {
   reuse: () => {
     const i = items.find((p) => p.name === open)!.info, form = $<HTMLFormElement>("draw");
     const set = (name: string, value: string) => { const el = form.elements.namedItem(name) as HTMLSelectElement | HTMLTextAreaElement, before = el.value; el.value = value; if (el.value !== value) el.value = before; draft[name] = el.value; };
-    set("prompt", i.prompt ?? ""); set("model", i.model ?? ""); fillSizes(form); set("size", `${i.width}x${i.height}`);
+    set("prompt", i.prompt ?? ""); set("model", i.model ?? ""); fillSizes(form); set("size", `${i.width}x${i.height}`); remember(form);
     close();
     form.querySelector("textarea")!.focus();
   },
 };
 
 export async function draw(form: HTMLFormElement) {
+  remember(form); // also when it was never touched
   await call("POST", "/api/draw", { ...Object.fromEntries(new FormData(form)), ...(once ? { dir: once } : {}) });
   once = null;
 }

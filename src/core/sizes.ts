@@ -94,16 +94,18 @@ export interface ModelSizes extends SizeChoice {
   framed: boolean;
   native: string[];
   shown: string[];
+  /** The size last picked for this model, shown or not; null before the first time. */
+  last: string | null;
 }
 
 const order = (a: string, b: string) => CLASSES.indexOf(classOf(a)) - CLASSES.indexOf(classOf(b)) || Math.abs(Math.log(sides(a)[0] / sides(a)[1])) - Math.abs(Math.log(sides(b)[0] / sides(b)[1])) || sides(b)[0] - sides(a)[0];
 
-export function sizesOf(info: { family?: string; resolution?: string }, choice?: SizeChoice): ModelSizes {
+export function sizesOf(info: { family?: string; resolution?: string }, choice?: SizeChoice, last?: string): ModelSizes {
   const f = info.family ? FAMILIES[info.family] : undefined, declared = !f && info.resolution ? info.resolution : null;
   const near = (s: string) => pixels(s) / pixels(declared!) > 0.85 && pixels(s) / pixels(declared!) < 1.15;
   const native = f?.sizes ?? (declared ? [...new Set([declared, ...CATALOG.filter(near)])] : COMMON);
   const added = choice?.added ?? [], hidden = choice?.hidden ?? [];
-  return { known: f?.name ?? null, source: f?.source ?? (declared ? "file" : null), step: f?.step ?? 16, cfg: f?.cfg ?? null, framed: f?.framed ?? false, native, added, hidden, shown: [...new Set([...native, ...added])].filter((s) => !hidden.includes(s)).sort(order) };
+  return { known: f?.name ?? null, source: f?.source ?? (declared ? "file" : null), step: f?.step ?? 16, cfg: f?.cfg ?? null, framed: f?.framed ?? false, native, added, hidden, shown: [...new Set([...native, ...added])].filter((s) => !hidden.includes(s)).sort(order), last: last !== undefined && !sizeProblem(last, f?.step) ? last : null };
 }
 
 /** Why a size cannot be used, in words for the user; null when it can. */

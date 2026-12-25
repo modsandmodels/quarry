@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.6.0 - 2026-12-25
+
+- Each image model opens on the size last picked for it, also after a restart.
+
 ## 1.5.1 - 2026-12-25
 
 - MiniMax-H3-Image is for English descriptions, and the window now says so. The Italian sentence added in 1.5.0 is gone: on harder subjects it failed about half the time.

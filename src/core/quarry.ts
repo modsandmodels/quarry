@@ -186,7 +186,7 @@ export class Quarry {
     if (b?.id === "llama.cpp") vision = Boolean(options.mmproj || (await findProjector(m.path)));
     return {
       id: m.id, path: m.path, name: m.name ?? path.basename(m.path).replace(/(-00001-of-\d+)?\.\w+$/, ""), backend: b?.id ?? m.backend ?? "",
-      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, moe: info.moe, vision, ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes) } : {}),
+      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, moe: info.moe, vision, ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
       problem: info.problem ?? (b ? undefined : "Nessun backend legge questo formato."),
     };
   }
@@ -226,19 +226,22 @@ export class Quarry {
     return `${text} Una parte verrà letta dal disco e sarà più lento.`;
   }
 
-  async saveModel(id: string, patch: { name?: string; backend?: string; options?: Options; hidden?: boolean; sizes?: SizeChoice | null }): Promise<void> {
+  async saveModel(id: string, patch: { name?: string; backend?: string; options?: Options; hidden?: boolean; sizes?: SizeChoice | null; size?: string }): Promise<void> {
     const cur = this.models.find((m) => m.id === id);
     if (!cur) throw new UserError("Modello non trovato.", 404);
     const b = this.backend(patch.backend ?? cur.backend);
     if (!b) throw new UserError("Backend sconosciuto.");
     const options = patch.options && checkOptions(b, patch.options);
     const sizes = patch.sizes && checkSizes(cur, patch.sizes);
+    const wrong = patch.size === undefined ? null : cur.sizes ? sizeProblem(patch.size, cur.sizes.step) : `${cur.name} non genera immagini.`;
+    if (wrong) throw new UserError(wrong);
     await this.store.update((c) => {
       let m = c.models.find((x) => x.id === id);
       if (!m) c.models.push(m = { id, path: cur.path });
       if (typeof patch.name === "string" && patch.name.trim()) m.name = patch.name.trim();
       if (patch.backend) m.backend = patch.backend;
       if (options) m.options = { ...(patch.backend && patch.backend !== cur.backend ? {} : m.options), ...options };
+      if (patch.size !== undefined) m.size = patch.size;
       if (patch.hidden !== undefined) m.hidden = patch.hidden;
       if (sizes && (sizes.added.length || sizes.hidden.length)) m.sizes = sizes; else if (patch.sizes !== undefined) delete m.sizes;
     });
