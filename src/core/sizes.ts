@@ -19,14 +19,14 @@ const between = (min: number, max: number, side = MAX_SIDE) => CATALOG.filter((s
 /** For models nobody told Quarry about: common sizes, not a claim about the model. */
 export const COMMON = between(0, 4);
 
-interface Family { name: string; step: number; sizes: string[]; source: string; /** The only CFG a distilled model works with. */ cfg?: number; /** It wants English, and misses the point of short descriptions: see prompt.ts. */ framed?: boolean }
+interface Family { name: string; step: number; sizes: string[]; source: string; /** The only CFG a distilled model works with. */ cfg?: number; /** It wants English, and misses the point of short descriptions: see prompt.ts. */ framed?: boolean; /** It also changes a picture given to it, well from this many megapixels up. */ edit?: number }
 /**
  * Only families whose makers say in writing which sizes they are made for. Where versions that share one structure
  * differ, the sizes good for all of them. `step` is what the engine rounds sides up to.
  */
 export const FAMILIES: Record<string, Family> = {
   // "about 4 MP to 20 MP"; the wider 16 MP sizes on the card go past the engine's side limit.
-  "minimax-h3-image": { name: "MiniMax-H3-Image", step: 32, sizes: between(3.5, 20), source: "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image", cfg: 1, framed: true },
+  "minimax-h3-image": { name: "MiniMax-H3-Image", step: 32, sizes: between(3.5, 20), source: "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image", cfg: 1, framed: true, edit: 4 },
   "qwen-image-2.1": { name: "Qwen-Image-2.1", step: 32, sizes: ["2048x2048", "2752x1536", "1536x2752", "2400x1792", "1792x2400", "2528x1696", "1696x2528"], source: "https://huggingface.co/Qwen/Qwen-Image-2.1" },
   // The card's 1140 is brought to the multiple of 16 below it.
   "qwen-image": { name: "Qwen-Image", step: 16, sizes: ["1328x1328", "1664x928", "928x1664", "1472x1136", "1136x1472", "1584x1056", "1056x1584"], source: "https://huggingface.co/Qwen/Qwen-Image" },
@@ -92,6 +92,8 @@ export interface ModelSizes extends SizeChoice {
   /** The only CFG this model works with, used whatever the options say; null when it can be chosen. */
   cfg: number | null;
   framed: boolean;
+  /** The megapixels an edit needs to come out well; null when the model cannot edit. */
+  edit: number | null;
   native: string[];
   shown: string[];
   /** The size last picked for this model, shown or not; null before the first time. */
@@ -105,7 +107,16 @@ export function sizesOf(info: { family?: string; resolution?: string }, choice?:
   const near = (s: string) => pixels(s) / pixels(declared!) > 0.85 && pixels(s) / pixels(declared!) < 1.15;
   const native = f?.sizes ?? (declared ? [...new Set([declared, ...CATALOG.filter(near)])] : COMMON);
   const added = choice?.added ?? [], hidden = choice?.hidden ?? [];
-  return { known: f?.name ?? null, source: f?.source ?? (declared ? "file" : null), step: f?.step ?? 16, cfg: f?.cfg ?? null, framed: f?.framed ?? false, native, added, hidden, shown: [...new Set([...native, ...added])].filter((s) => !hidden.includes(s)).sort(order), last: last !== undefined && !sizeProblem(last, f?.step) ? last : null };
+  return { known: f?.name ?? null, source: f?.source ?? (declared ? "file" : null), step: f?.step ?? 16, cfg: f?.cfg ?? null, framed: f?.framed ?? false, edit: f?.edit ?? null, native, added, hidden, shown: [...new Set([...native, ...added])].filter((s) => !hidden.includes(s)).sort(order), last: last !== undefined && !sizeProblem(last, f?.step) ? last : null };
+}
+
+/**
+ * The size an edit comes out: the picture's own, or larger with the same shape when the model needs it. MiniMax-H3-Image
+ * at 1 MP leaves changes to the whole picture (night, a style) half done and too harsh; at 4 MP they come out right.
+ */
+export function editSize(width: number, height: number, step: number, megapixels = 1): string {
+  const area = width * height, k = Math.min(Math.sqrt(Math.max(area, megapixels * MP) / area), MAX_SIDE / Math.max(width, height));
+  return [width, height].map((v) => Math.min(Math.floor(MAX_SIDE / step) * step, Math.max(Math.ceil(64 / step) * step, Math.round((v * k) / step) * step))).join("x");
 }
 
 /** Why a size cannot be used, in words for the user; null when it can. */

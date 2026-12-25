@@ -1,7 +1,7 @@
 {
   "name": "quarry",
   "productName": "Quarry",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Run and switch local language models, with one API for every engine.",
   "license": "MIT",
   "private": true,

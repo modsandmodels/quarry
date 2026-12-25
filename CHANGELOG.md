@@ -2,6 +2,13 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.7.0 - 2026-12-25
+
+- Open a picture in the gallery and say what to change. MiniMax-H3-Image does it by itself, with the files it already has. Each edit is a new version: the earlier ones stay as they are, and any of them can be edited again.
+- The gallery shows one tile for each series, with the list of its versions on the picture.
+- Pictures from outside can be brought into the gallery and edited.
+- Edits come out at 4 megapixels or more, in the shape of the picture: below that the model leaves changes to the whole scene half done.
+
 ## 1.6.0 - 2026-12-25
 
 - Each image model opens on the size last picked for it, also after a restart.

@@ -3,16 +3,17 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { DrawClock, type DrawProfile, type DrawProgress, expected, isDrawProfile, totalMs } from "./draw-clock.ts";
 import type { Lease } from "./engine.ts";
+import type { Source } from "./gallery.ts";
 import type { Quarry } from "./quarry.ts";
-import { framed } from "./prompt.ts";
-import { sides, sizeProblem } from "./sizes.ts";
+import { edited, framed } from "./prompt.ts";
+import { editSize, sides, sizeProblem } from "./sizes.ts";
 import { type Model, type Options, UserError } from "./types.ts";
 import { sleep, writeAtomic } from "./util.ts";
 
-export interface Drawing extends DrawProgress { id: number; model: string; prompt: string; cancelling: boolean }
+export interface Drawing extends DrawProgress { id: number; model: string; prompt: string; /** The picture being edited. */ from: string | null; cancelling: boolean }
 export interface DrawResult { id: number; names: string[]; error: string | null; /** Something the user should know about a picture that did come out. */ note: string | null }
 /** What a picture would take. `exact`: that very size was measured before. null: nothing to base it on yet. */
-export interface Estimate { etaMs: number | null; exact: boolean; cold: boolean }
+export interface Estimate { etaMs: number | null; exact: boolean; cold: boolean; size: string }
 
 /** The active LoRA, checked to be inside its folder. */
 export function loraFile(o: Options): { file: string; name: string } | null {
@@ -20,6 +21,13 @@ export function loraFile(o: Options): { file: string; name: string } | null {
   const dir = path.resolve(String(o.loraDir)), file = path.resolve(dir, String(o.lora));
   if (!o.loraDir || !file.startsWith(dir + path.sep)) throw new UserError("La LoRA attiva deve essere un file dentro la cartella LoRA. Controlla le opzioni del modello.");
   return { file, name: path.relative(dir, file).split(path.sep).join("/") };
+}
+
+/** The pixels that set the pace. An edit also reads the picture it starts from, which the engine brings to 1024-2048 on the short side. */
+function workload(width: number, height: number, from?: Source): number {
+  if (!from) return width * height;
+  const short = Math.min(from.width, from.height), k = Math.min(2048, Math.max(1024, short)) / short;
+  return width * height + Math.round(from.width * from.height * k * k);
 }
 
 /** Makes one picture at a time and keeps it, whether or not a window is open. */
@@ -40,18 +48,19 @@ export class Studio {
   constructor(q: Quarry, home: string) { this.q = q; this.file = path.join(home, "drawings.json"); }
 
   /** Before starting: size, steps, what this computer did last time, and whether the engine must start first. */
-  async estimate(modelId: unknown, size: unknown): Promise<Estimate> {
+  async estimate(modelId: unknown, asked: unknown, from?: Source): Promise<Estimate> {
     const model = this.q.models.find((m) => m.id === modelId);
     if (!model) throw new UserError("Modello non trovato.", 404);
     if (model.kind !== "image") throw new UserError(`${model.name} non genera immagini.`);
-    const why = sizeProblem(size, model.sizes?.step);
+    if (from && !model.sizes?.edit) throw new UserError(`${model.name} non modifica immagini.`);
+    const size = from ? editSize(from.width, from.height, model.sizes!.step, model.sizes!.edit!) : asked, why = sizeProblem(size, model.sizes?.step);
     if (why) throw new UserError(why);
-    const [w, h] = sides(size as string), cold = this.cold(model), p = await this.past(model, w * h, cold);
-    return { etaMs: p ? Math.round(totalMs(p, Number(model.options.steps)) + (cold ? this.q.loadMs(model) : 0)) : null, exact: p !== undefined && isDrawProfile(this.profiles![this.key(model, w * h, cold)]), cold };
+    const pixels = workload(...sides(size as string), from), cold = this.cold(model), p = await this.past(model, pixels, cold, !!from);
+    return { etaMs: p ? Math.round(totalMs(p, Number(model.options.steps)) + (cold ? this.q.loadMs(model) : 0)) : null, exact: p !== undefined && isDrawProfile(this.profiles![this.key(model, pixels, cold, !!from)]), cold, size: size as string };
   }
 
-  /** `dir`: a folder for this picture only, already checked. */
-  start(body: any, dir?: string): number {
+  /** `dir`: a folder for this picture only, already checked. `from`: the picture to change as the prompt says. */
+  start(body: any, dir?: string, from?: Source): number {
     if (this.current) throw new UserError("Sto già generando un'immagine.", 409);
     const model = this.q.models.find((m) => m.id === body.model);
     if (!model) throw new UserError("Modello non trovato.", 404);
@@ -59,7 +68,8 @@ export class Studio {
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt) throw new UserError("Scrivi una descrizione.");
     // The engine would silently round up, and the picture would not be the size written beside it.
-    const size = body.size ?? "1024x1024", why = sizeProblem(size, model.sizes?.step);
+    if (from && !model.sizes?.edit) throw new UserError(`${model.name} non modifica immagini.`);
+    const size = body.size ?? (from ? editSize(from.width, from.height, model.sizes!.step, model.sizes!.edit!) : "1024x1024"), why = sizeProblem(size, model.sizes?.step);
     if (why) throw new UserError(why);
     const [width, height] = sides(size);
     const lora = loraFile(model.options), steps = Number(model.options.steps), cfg = Number(model.sizes?.cfg ?? model.options.cfg), seed = Number.isInteger(body.seed) && body.seed >= 0 ? body.seed : randomInt(2 ** 31);
@@ -69,8 +79,8 @@ export class Studio {
       prompt, negative_prompt: String(body.negative_prompt ?? ""), width, height, seed, batch_count: 1, output_format: "png",
       sample_params: { sample_steps: steps, guidance: { txt_cfg: cfg } }, lora: lora ? [{ path: lora.name, multiplier: 1 }] : [],
     };
-    this.current = { id, model: model.id, prompt, cancelling: false, phase: "loading", step: null, steps, progress: null, elapsedMs: 0, etaMs: null };
-    this.work = this.run(id, model, request, abort, dir).then(({ names, note }) => { this.last = { id, names, error: null, note }; }, (e) => { this.last = { id, names: [], error: abort.signal.aborted ? null : (e as Error).message, note: null }; })
+    this.current = { id, model: model.id, prompt, from: from?.name ?? null, cancelling: false, phase: "loading", step: null, steps, progress: null, elapsedMs: 0, etaMs: null };
+    this.work = this.run(id, model, request, abort, dir, from).then(({ names, note }) => { this.last = { id, names, error: null, note }; }, (e) => { this.last = { id, names: [], error: abort.signal.aborted ? null : (e as Error).message, note: null }; })
       .finally(() => { this.current = null; this.abort = null; this.q.changed(); });
     this.q.changed();
     return id;
@@ -89,26 +99,26 @@ export class Studio {
 
   async close(): Promise<void> { this.abort?.abort(); await this.work; }
 
-  private key = (m: Model, pixels: number, cold: boolean) => [m.id, m.sizeBytes, Number(m.sizes?.cfg ?? m.options.cfg) > 1 ? "cfg" : "", cold ? "cold" : "", pixels].join("|");
+  private key = (m: Model, pixels: number, cold: boolean, edit: boolean) => [m.id, m.sizeBytes, Number(m.sizes?.cfg ?? m.options.cfg) > 1 ? "cfg" : "", ...(edit ? ["edit"] : []), cold ? "cold" : "", pixels].join("|");
 
   private gpu = () => this.q.system.gpus.map((g) => g.name).join("+");
   private cold(m: Model): boolean { const e = this.q.engine; return !(e.state.status === "ready" && e.state.model === m.id && this.warm === `${e.pid}`); }
 
-  private async past(m: Model, pixels: number, cold: boolean): Promise<DrawProfile | undefined> {
+  private async past(m: Model, pixels: number, cold: boolean, edit: boolean): Promise<DrawProfile | undefined> {
     this.profiles ??= await fs.readFile(this.file, "utf8").then(JSON.parse).then((v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {}), () => ({}));
     const here = (v: unknown): v is DrawProfile => isDrawProfile(v) && (!v.gpu || !this.gpu() || v.gpu === this.gpu()); // another card, another pace
-    const like = (c: boolean) => { const prefix = this.key(m, 0, c).slice(0, -1); return Object.entries(this.profiles!).filter(([k]) => k.startsWith(prefix)).map(([, v]) => v).filter(here); };
-    const exact = this.profiles![this.key(m, pixels, cold)];
+    const like = (c: boolean) => { const prefix = this.key(m, 0, c, edit).slice(0, -1); return Object.entries(this.profiles!).filter(([k]) => k.startsWith(prefix)).map(([, v]) => v).filter(here); };
+    const exact = this.profiles![this.key(m, pixels, cold, edit)];
     if (here(exact)) return exact;
     // A warm engine starts sooner than a cold one but draws at the same pace: until it has its own record, that one will do.
     const cooled = like(true), warm = cold ? [] : like(false), start = expected(warm.length ? warm : cooled, pixels);
     return start && { ...expected([...cooled, ...like(false)], pixels)!, prepMs: start.prepMs };
   }
 
-  private async run(id: number, model: Model, request: any, abort: AbortController, once?: string): Promise<{ names: string[]; note: string | null }> {
-    const pixels = request.width * request.height, began = Date.now(), e = this.q.engine;
+  private async run(id: number, model: Model, request: any, abort: AbortController, once?: string, from?: Source): Promise<{ names: string[]; note: string | null }> {
+    const pixels = workload(request.width, request.height, from), began = Date.now(), e = this.q.engine;
     const cold = this.cold(model);
-    const clock = new DrawClock(began, request.sample_params.sample_steps, pixels, await this.past(model, pixels, cold));
+    const clock = new DrawClock(began, request.sample_params.sample_steps, pixels, await this.past(model, pixels, cold, !!from));
     const publish = () => {
       if (this.current?.id !== id) return;
       // Before the engine says otherwise a load takes no measurable time: image engines read the weights later.
@@ -119,17 +129,18 @@ export class Studio {
     const tick = setInterval(publish, 1000);
     let lease: Lease | null = null;
     try {
+      const sent = from ? { prompt: edited(request.prompt, model.sizes), ref_images: [await fs.readFile(from.file, "base64")] } : { prompt: framed(request.prompt, model.sizes) };
       lease = await e.acquire(model.id, abort.signal);
       clock.begin(Date.now());
       publish();
-      const images = await this.job(lease, { ...request, prompt: framed(request.prompt, model.sizes) }, abort.signal, (stage, done, total) => { clock.stage(Date.now(), stage, done, total); publish(); });
+      const images = await this.job(lease, { ...request, ...sent }, abort.signal, (stage, done, total) => { clock.stage(Date.now(), stage, done, total); publish(); });
       const now = Date.now(), profile = clock.finish(now), names: string[] = [];
       const g = this.q.gallery, dir = once ?? g.target;
       let note: string | null = null;
       for (const b of images) {
         const png = Buffer.from(b, "base64"), info = {
         prompt: request.prompt, ...(request.negative_prompt ? { negative_prompt: request.negative_prompt } : {}), model: model.id, model_name: model.name, width: request.width, height: request.height,
-        steps: request.sample_params.sample_steps, cfg: request.sample_params.guidance.txt_cfg, seed: request.seed, elapsed_s: Math.round((now - began) / 100) / 10, created_at: new Date(now).toISOString(),
+        steps: request.sample_params.sample_steps, cfg: request.sample_params.guidance.txt_cfg, seed: request.seed, elapsed_s: Math.round((now - began) / 100) / 10, created_at: new Date(now).toISOString(), ...(from ? { edited_from: from.name, original: from.original } : {}),
         };
         // Minutes of work must not be lost because a disk was unplugged meanwhile.
         names.push(await g.save(png, info, dir).catch((err) => { if (dir === g.dir) throw err; note = `${(err as Error).message} L'immagine è in ${g.dir}.`; return g.save(png, info); }));
@@ -137,7 +148,7 @@ export class Studio {
       if (!note && dir !== g.dir && !this.q.store.config.pictures.seen.includes(dir)) await this.q.store.update((c) => { c.pictures.seen.push(dir); });
       this.version++;
       this.warm = `${e.pid}`;
-      if (profile) { this.profiles![this.key(model, pixels, cold)] = { ...profile, ...(this.gpu() ? { gpu: this.gpu() } : {}) }; void writeAtomic(this.file, JSON.stringify(this.profiles)).catch(() => {}); }
+      if (profile) { this.profiles![this.key(model, pixels, cold, !!from)] = { ...profile, ...(this.gpu() ? { gpu: this.gpu() } : {}) }; void writeAtomic(this.file, JSON.stringify(this.profiles)).catch(() => {}); }
       return { names, note };
     } finally { clearInterval(tick); lease?.release(); }
   }

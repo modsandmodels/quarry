@@ -4,12 +4,20 @@ import { UserError } from "./types.ts";
 import { eachLimited, writeAtomic } from "./util.ts";
 
 export interface PictureInfo {
-  prompt: string; negative_prompt?: string; model: string; model_name: string; width: number; height: number; steps: number; cfg: number; seed: number;
-  elapsed_s: number; created_at: string;
+  /** What was asked: a description, or for an edit the change. For a picture brought in, its file name. */
+  prompt: string; negative_prompt?: string; model: string; model_name: string; width: number; height: number; steps?: number; cfg?: number; seed?: number;
+  elapsed_s?: number; created_at: string;
+  /** For an edit: the picture it was made from, and the first one of the series. */
+  edited_from?: string; original?: string;
 }
 export interface Picture { name: string; dir: string; bytes: number; created: number; info: Partial<PictureInfo> }
 
 const details = (file: string): Promise<any> => fs.readFile(`${file}.json`, "utf8").then(JSON.parse).then((v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null), () => null);
+
+/** A picture chosen for editing. */
+export interface Source { file: string; name: string; original: string; width: number; height: number }
+
+export const isPng = (b: Buffer): boolean => b.length >= 8 && b.readUInt32BE(0) === 0x89504e47;
 
 const NAME = /^[^/\\:*?"<>|\0]+\.png$/i;
 
@@ -48,6 +56,15 @@ export class Gallery {
     throw new UserError("Immagine non trovata.", 404);
   }
 
+  /** A picture to be edited: its real size is in the file, whatever its details say. */
+  async source(name: unknown): Promise<Source> {
+    const file = await this.file(name), info = await details(file), head = Buffer.alloc(24), f = await fs.open(file);
+    try { await f.read(head, 0, 24, 0); } finally { await f.close(); }
+    const width = head.readUInt32BE(16), height = head.readUInt32BE(20);
+    if (!isPng(head) || !width || !height) throw new UserError("L'immagine è danneggiata.");
+    return { file, name: path.basename(file), original: typeof info?.original === "string" ? info.original : path.basename(file), width, height };
+  }
+
   async list(): Promise<Picture[]> {
     const taken = new Set<string>(), files: string[] = [];
     for (const d of this.folders()) {
@@ -69,10 +86,10 @@ export class Gallery {
   }
 
   async save(png: Buffer, info: PictureInfo, dir = this.dir): Promise<string> {
-    if (png.length < 8 || png.readUInt32BE(0) !== 0x89504e47) throw new UserError("Il motore non ha restituito un'immagine PNG.", 502);
+    if (!isPng(png)) throw new UserError("Il motore non ha restituito un'immagine PNG.", 502);
     if (dir === this.dir) await fs.mkdir(dir, { recursive: true }); else await usableDir(dir);
     const d = new Date(info.created_at), two = (n: number) => String(n).padStart(2, "0");
-    const base = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}_${info.seed}`;
+    const base = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}_${info.seed ?? "importata"}`;
     for (let n = 1; ; n++) {
       const name = `${base}${n > 1 ? `_${n}` : ""}.png`, file = path.join(dir, name);
       // One name, one picture, across all folders.

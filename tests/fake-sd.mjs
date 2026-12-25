@@ -2,7 +2,7 @@
 import http from "node:http";
 import { readFileSync } from "node:fs";
 const arg = (n) => process.argv[process.argv.indexOf(n) + 1], how = JSON.parse(readFileSync(arg("--diffusion-model"), "utf8")), jobs = new Map();
-const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(50)]).toString("base64");
+const png = (w, h) => { const b = Buffer.alloc(58); Buffer.from("89504e470d0a1a0a", "hex").copy(b); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b.toString("base64"); };
 const at = (j) => {
   const t = Date.now() - j.t, step = how.stepMs ?? 30, done = Math.floor(t / step);
   if (j.cancel) return { status: "cancelled", error: { message: "job cancelled by client" } };
@@ -10,7 +10,7 @@ const at = (j) => {
   if (done < 1) return { status: "generating", progress: { stage: "preparing", completed: null, total: null } };
   if (done <= j.steps) return { status: "generating", progress: { stage: "sampling", completed: done, total: j.steps } };
   if (done <= j.steps + 2) return { status: "generating", progress: { stage: "tiling", completed: done - j.steps, total: 2 } };
-  return { status: "completed", result: { images: [{ b64_json: how.garbage ? "bm8=" : png }] } };
+  return { status: "completed", result: { images: [{ b64_json: how.garbage ? "bm8=" : png(j.w, j.h) }] } };
 };
 http.createServer(async (req, res) => {
   const json = (o, s = 200) => { res.writeHead(s, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
@@ -21,7 +21,7 @@ http.createServer(async (req, res) => {
     if (how.die) setTimeout(() => process.exit(3), 60);
     const b = JSON.parse(raw), id = `job_${jobs.size}`;
     console.log(`request ${raw}`);
-    jobs.set(id, { t: Date.now(), steps: b.sample_params.sample_steps });
+    jobs.set(id, { t: Date.now(), steps: b.sample_params.sample_steps, w: b.width, h: b.height });
     return json({ id }, 202);
   }
   const m = /^\/sdcpp\/v1\/jobs\/(\w+)(\/cancel)?$/.exec(req.url), j = m && jobs.get(m[1]);

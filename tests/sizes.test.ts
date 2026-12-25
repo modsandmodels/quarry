@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { inspect } from "../src/core/modelfile.ts";
-import { COMMON, FAMILIES, grouped, listed, ratio, sides, sizeProblem, sizesOf } from "../src/core/sizes.ts";
+import { editSize, COMMON, FAMILIES, grouped, listed, ratio, sides, sizeProblem, sizesOf } from "../src/core/sizes.ts";
 import { Store } from "../src/core/store.ts";
 import { studio, tempHome } from "./helpers.ts";
 
@@ -92,4 +92,13 @@ test("ultimo formato: uno per modello, ricordato al riavvio, mai uno impossibile
   const again = new Store(s.home); await again.load();
   assert.deepEqual([id, id2].map((i) => again.config.models.find((m) => m.id === i)!.size), ["2048x2048", "1360x768"]);
   assert.equal(sizesOf({}, undefined, "rotto").last, null);
+});
+
+test("formato di una modifica: quello dell'immagine, sempre possibile per il modello", () => {
+  assert.equal(editSize(2048, 1152, 32), "2048x1152");
+  assert.equal(editSize(1920, 1080, 32), "1920x1088");
+  assert.equal(editSize(1024, 1024, 32, 4), "2048x2048");
+  assert.equal(editSize(1920, 1080, 32, 4), "2720x1536");
+  assert.equal(editSize(8000, 6000, 32), "4096x3072");
+  for (const [w, h] of [[300, 200], [50, 4000], [1, 1], [12000, 100], [4095, 4095], [1023, 1777]] as const) for (const step of [16, 32, 64]) assert.equal(sizeProblem(editSize(w, h, step), step), null, `${w}x${h}/${step}`);
 });

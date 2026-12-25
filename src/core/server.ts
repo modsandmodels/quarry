@@ -5,7 +5,7 @@ import { timingsToMetrics } from "./backends/shared.ts";
 import { AGENTS, agents, removeGuide } from "./agents.ts";
 import { guideText } from "./guide.ts";
 import { loraFile } from "./draw.ts";
-import { usableDir } from "./gallery.ts";
+import { isPng, usableDir } from "./gallery.ts";
 import { framed } from "./prompt.ts";
 import { isOwnUser } from "./peer.ts";
 import type { Quarry } from "./quarry.ts";
@@ -224,7 +224,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
   const api = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<unknown> => {
     const route = `${req.method} ${url.pathname}`;
     const id = /^\/api\/models\/([^/]+)$/.exec(url.pathname)?.[1];
-    if (req.method !== "GET" && !/^application\/json\b/.test(req.headers["content-type"] ?? "")) throw new UserError("Serve Content-Type: application/json.", 415);
+    if (req.method !== "GET" && !/^application\/json\b/.test(req.headers["content-type"] ?? "") && !(route === "POST /api/pictures" && req.headers["content-type"] === "image/png")) throw new UserError("Serve Content-Type: application/json.", 415);
     if (route === "GET /api/status") { await q.fresh(); return status(q); }
     if (route === "GET /api/state") { await q.fresh(); return snapshot(q); }
     if (route === "GET /api/logs") return { lines: q.engine.logs };
@@ -239,7 +239,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
       return undefined;
     }
     if (route === "GET /api/folder") return { path: await usableDir(url.searchParams.get("path")) };
-    if (route === "GET /api/draw/estimate") return q.studio.estimate(url.searchParams.get("model"), url.searchParams.get("size"));
+    if (route === "GET /api/draw/estimate") return q.studio.estimate(url.searchParams.get("model"), url.searchParams.get("size"), url.searchParams.has("edit") ? await q.gallery.source(url.searchParams.get("edit")) : undefined);
     if (route === "GET /api/pictures") return { items: await q.gallery.list() };
     if (req.method === "GET" && url.pathname.startsWith("/api/pictures/")) {
       let name: string;
@@ -261,6 +261,14 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
       return undefined;
     }
     if (req.method === "GET") throw new UserError("Percorso inesistente.", 404);
+    if (route === "POST /api/pictures") { // a PNG from outside, to be edited here
+      const png = await readBody(req), name = url.searchParams.get("name")?.trim().slice(0, 200) || "Immagine";
+      if (!isPng(png) || png.length < 24) throw new UserError("Serve un'immagine PNG.");
+      const info = { prompt: name, model: "", model_name: "", width: png.readUInt32BE(16), height: png.readUInt32BE(20), created_at: new Date().toISOString() };
+      const saved = await q.gallery.save(png, info, q.gallery.target);
+      q.studio.version++; q.changed();
+      return { name: saved };
+    }
     const b = await readObject(req);
     if (route === "POST /api/load") { if (typeof b.model !== "string") throw new UserError("Indica il modello."); await q.engine.load(b.model); return status(q); }
     if (route === "POST /api/unload") { await q.engine.unload(b.force === true); return status(q); }
@@ -277,7 +285,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     }
     const download = /^\/api\/hub\/downloads\/(\w+)$/.exec(url.pathname)?.[1];
     if (download && req.method === "POST") { await q.downloads.act(download, b.action); return {}; }
-    if (route === "POST /api/draw") return { id: q.studio.start(b, b.dir == null ? undefined : await usableDir(b.dir)) };
+    if (route === "POST /api/draw") return { id: q.studio.start(b, b.dir == null ? undefined : await usableDir(b.dir), b.edit == null ? undefined : await q.gallery.source(b.edit)) };
     if (route === "POST /api/draw/cancel") { q.studio.cancel(); return {}; }
     if (route === "POST /api/pictures/delete") {
       try { return { deleted: await q.gallery.remove(b.names) }; } finally { q.studio.version++; q.changed(); }

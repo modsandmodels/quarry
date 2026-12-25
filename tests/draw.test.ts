@@ -123,7 +123,7 @@ test("galleria: solo i propri file, eliminazione completa o nessuna", async (t) 
 
 test("stima prima di avviare: niente senza misure, poi secondo formato, passi e avvio", { skip }, async (t) => {
   const s = await images(t), ask = async (size = "512x768") => (await s.call(`/api/draw/estimate?model=${s.id}&size=${size}`)).json;
-  assert.deepEqual(await ask(), { etaMs: null, exact: false, cold: true });
+  assert.deepEqual(await ask(), { etaMs: null, exact: false, cold: true, size: "512x768" });
   await s.draw(); await s.done();
   const warm = await ask(), big = await ask("1024x1536");
   assert.deepEqual([warm.cold, warm.exact, big.exact], [false, false, false]); // so far only a cold start was measured
@@ -172,4 +172,49 @@ test("cartella delle immagini: fissa o una volta sola, senza perdere né toccare
   assert.equal((await s.call("/api/settings", { pictures: { dir: null } }, "PATCH")).json.pictures.dir, usual);
   assert.ok((await list()).some((p) => p.dir === b));
   for (const bad of [{ dir: a }, {}, null, "x"]) assert.equal((await s.call("/api/settings", { pictures: bad }, "PATCH")).status, 400);
+});
+
+test("modifica: versioni collegate all'originale, immagine inviata al motore, originale intatto", { skip }, async (t) => {
+  const s = await images(t), items = async () => (await s.call("/api/pictures")).json.items, sent = () => s.q.engine.logs.filter((l) => l.includes("request {")).map((l) => JSON.parse(l.slice(l.indexOf("{"))));
+  await s.draw(); await s.done();
+  const [first] = await items(), bytes = await fs.readFile(path.join(s.q.gallery.dir, first.name));
+  const edit = (name: unknown, prompt = "make it night", extra = {}) => s.call("/api/draw", { model: s.id, prompt, edit: name, ...extra });
+  assert.equal((await edit(first.name)).status, 400); // this model only draws
+  assert.equal((await s.call(`/api/draw/estimate?model=${s.id}&edit=${first.name}`)).status, 400);
+  s.q.models.find((m) => m.id === s.id)!.sizes!.edit = 1;
+  for (const bad of ["../x.png", "manca.png", 3, {}]) assert.equal((await edit(bad)).status, 404, String(bad));
+  const e = (await s.call(`/api/draw/estimate?model=${s.id}&edit=${first.name}`)).json;
+  assert.deepEqual([e.etaMs, e.size], [null, "832x1248"]); // drawing says nothing about editing; tiny pictures grow
+  assert.equal((await edit(first.name)).status, 200);
+  assert.equal(s.q.studio.current!.from, first.name);
+  await s.done();
+  const [second] = await items();
+  assert.deepEqual([second.info.prompt, second.info.edited_from, second.info.original, second.info.width, second.info.height], ["make it night", first.name, first.name, 832, 1248]);
+  assert.deepEqual(sent().at(-1).ref_images, [bytes.toString("base64")]);
+  assert.equal(sent()[0].ref_images, undefined);
+  assert.equal((await edit(second.name, "add snow", { size: "512x512" })).status, 200); await s.done();
+  const [third] = await items();
+  assert.deepEqual([third.info.edited_from, third.info.original, third.info.width], [second.name, first.name, 512]);
+  assert.deepEqual(await fs.readFile(path.join(s.q.gallery.dir, first.name)), bytes);
+  assert.notEqual((await s.call(`/api/draw/estimate?model=${s.id}&edit=${first.name}`)).json.etaMs, null);
+  const measured = Object.keys(JSON.parse(await fs.readFile(path.join(s.home, "drawings.json"), "utf8"))).filter((k) => k.includes("|edit|")).map((k) => Number(k.split("|").at(-1)));
+  assert.ok(measured.includes(832 * 1248 + 1024 * 1536), String(measured)); // the picture that is read counts too
+  // Without the first one the others stay together.
+  await s.call("/api/pictures/delete", { names: [first.name] });
+  await edit(third.name, "x"); await s.done();
+  assert.equal((await items())[0].info.original, first.name);
+});
+
+test("immagine da fuori: solo PNG interi, pronta da modificare", async (t) => {
+  const s = await studio(t, {}), png = Buffer.alloc(40);
+  s.q.gallery.dir = path.join(s.home, "pictures");
+  Buffer.from("89504e470d0a1a0a", "hex").copy(png); png.writeUInt32BE(1920, 16); png.writeUInt32BE(1080, 20);
+  const send = (body: Buffer, type = "image/png", headers = {}) => fetch(`${s.base}/api/pictures?name=foto.jpg`, { method: "POST", headers: { "content-type": type, ...headers }, body: new Uint8Array(body) });
+  const { name } = await (await send(png)).json() as { name: string };
+  const [p] = (await s.call("/api/pictures")).json.items;
+  assert.deepEqual([p.name, p.info.prompt, p.info.width, p.info.height, p.info.model], [name, "foto.jpg", 1920, 1080, ""]);
+  assert.deepEqual([(await send(Buffer.from("ciao"))).status, (await send(png, "text/plain")).status, (await send(png, "image/png", { origin: "https://altrove.example" })).status], [400, 415, 403]);
+  assert.equal((await s.q.gallery.source(name)).width, 1920);
+  await fs.writeFile(path.join(s.q.gallery.dir, "vuota.png"), "");
+  await assert.rejects(s.q.gallery.source("vuota.png"), /danneggiata/);
 });
