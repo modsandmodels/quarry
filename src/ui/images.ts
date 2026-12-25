@@ -1,4 +1,5 @@
 import type { Picture } from "../core/gallery.ts";
+import { SIZES } from "./sizes.ts";
 import { $, button, call, esc, n, put, state, time, toast, bridge } from "./app.ts";
 
 let items: Picture[] = [], loadedVersion = -1, loading = false;
@@ -28,7 +29,7 @@ async function reload() {
 export function images() {
   const list = state!.models.filter((m) => m.kind === "image"), d = state!.drawing;
   put("view", `<h2>Immagini</h2><form id="draw"><div class="form"><label>Modello<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>
-  <label>Formato<select name="size"><option>1024x1024</option><option>1344x768</option><option>768x1344</option></select></label><label class="wide">Descrizione<textarea name="prompt" rows="4" required></textarea></label></div>
+  <label>Formato<select name="size">${SIZES.map(([g, list]) => `<optgroup label="${g}">${list.map(([s, r]) => `<option value="${s}">${s.replace("x", " × ")} <span class="dim">&nbsp;${r}</span></option>`).join("")}</optgroup>`).join("")}</select></label><label class="wide">Descrizione<textarea name="prompt" rows="4" required></textarea></label></div>
   <div class="row"><button class="primary" id="drawButton" data-key="draw">Genera</button>${button("editImage", "", "Opzioni", "quiet")}<span class="dim small">Il modello di testo viene scaricato e torna al messaggio successivo.</span></div></form>
   <div id="drawing" hidden><div class="row"><span class="grow" id="drawPhase"></span>${button("cancelDraw", "", "Annulla")}</div><div class="load" id="drawBar" role="progressbar" aria-label="Generazione dell'immagine" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="row loadinfo"><strong class="grow" id="drawPercent"></strong><span class="dim" id="drawEta"></span></div></div>
   <div class="row" id="galleryBar"></div><div class="gallery" id="gallery"></div>`);

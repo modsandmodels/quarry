@@ -78,7 +78,8 @@ export class Studio {
     // A warm engine starts sooner than a cold one but draws at the same pace: until it has its own record, that one will do.
     for (const c of cold ? [true] : [false, true]) {
       const prefix = this.key(m, 0, c).slice(0, -1), exact = this.profiles![this.key(m, pixels, c)];
-      const near = isDrawProfile(exact) ? exact : Object.entries(this.profiles!).find(([k, v]) => k.startsWith(prefix) && isDrawProfile(v))?.[1];
+      const far = (p: DrawProfile) => Math.abs(Math.log(p.pixels / pixels)); // the closest size says the most about this one
+      const near = isDrawProfile(exact) ? exact : Object.entries(this.profiles!).filter(([k, v]) => k.startsWith(prefix) && isDrawProfile(v)).map(([, v]) => v as DrawProfile).sort((a, b) => far(a) - far(b))[0];
       if (near) return scaled(near as DrawProfile, pixels);
     }
     return undefined;

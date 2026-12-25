@@ -2,6 +2,11 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.4.0 - 2026-12-25
+
+- Thirteen picture sizes, up to 2048 x 2048 and 2560 x 1440, in three groups with their proportions.
+- The time estimate for a size never used before starts from the closest one already measured.
+
 ## 1.3.0 - 2026-12-24
 
 - Mistral Vibe is no longer among the agents. Settings saved with it still open. If it was on, delete `~/.vibe/config.d/quarry.toml`.

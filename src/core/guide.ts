@@ -79,7 +79,7 @@ Loading is not needed before chatting: a request loads the model it names. If yo
 ## Images
 
 \`\`\`sh
-curl -s -X POST ${api}/api/draw -H 'Content-Type: application/json' -d '{"model":"ID","prompt":"...","size":"1024x1024"}'   # optional: seed, negative_prompt
+curl -s -X POST ${api}/api/draw -H 'Content-Type: application/json' -d '{"model":"ID","prompt":"...","size":"1024x1024"}'   # optional: seed, negative_prompt. Sides up to 4096, best as multiples of 32
 curl -s ${api}/api/state   # "drawing" is the one under way, "drawn" the last result with its file names
 curl -s ${api}/api/pictures
 \`\`\`

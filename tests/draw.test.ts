@@ -4,6 +4,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { DrawClock } from "../src/core/draw-clock.ts";
 import { Gallery } from "../src/core/gallery.ts";
+import { SIZES } from "../src/ui/sizes.ts";
 import { studio, tempHome, until } from "./helpers.ts";
 
 const skip = process.platform === "win32"; // the stand-in is a script, which Windows cannot start directly
@@ -119,4 +120,14 @@ test("galleria: solo i propri file, eliminazione completa o nessuna", async (t) 
   await g.remove([b]);
   assert.deepEqual(binned, [b, `${b}.json`]);
   await fs.stat(path.join(home, "fuori.png"));
+});
+
+test("formati proposti: il motore li prende così come sono, senza ripetizioni", () => {
+  const all = SIZES.flatMap(([, list]) => list);
+  assert.equal(new Set(all.map(([s]) => s)).size, all.length);
+  for (const [size, ratio] of all) {
+    const [w, h] = size.split("x").map(Number) as [number, number], [a, b] = ratio.split(":").map(Number) as [number, number];
+    assert.ok([w, h].every((v) => v % 32 === 0 && v <= 4096), size);
+    assert.ok(Math.abs(w / h / (a / b) - 1) < 0.04, `${size} non è ${ratio}`);
+  }
 });
