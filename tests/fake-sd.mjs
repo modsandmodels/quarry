@@ -20,7 +20,7 @@ http.createServer(async (req, res) => {
     if (how.old) return json({ error: "not found" }, 404);
     if (how.die) setTimeout(() => process.exit(3), 60);
     const b = JSON.parse(raw), id = `job_${jobs.size}`;
-    console.log(`request ${raw}`);
+    console.log(`request ${JSON.stringify({ ...b, ref_images: b.ref_images?.map((r) => r.slice(0, 200)) })}`); // the log cuts long lines
     jobs.set(id, { t: Date.now(), steps: b.sample_params.sample_steps, w: b.width, h: b.height });
     return json({ id }, 202);
   }

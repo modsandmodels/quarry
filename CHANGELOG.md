@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.8.0 - 2026-12-25
+
+- "Veloce" beside an edit: the model reads a smaller copy of the picture, and takes about half the time on large ones. Fine detail can change, so it is off until asked for.
+
 ## 1.7.0 - 2026-12-25
 
 - Open a picture in the gallery and say what to change. MiniMax-H3-Image does it by itself, with the files it already has. Each edit is a new version: the earlier ones stay as they are, and any of them can be edited again.

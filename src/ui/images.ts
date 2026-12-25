@@ -17,7 +17,7 @@ let once: string | null = null;
 /** Versions of the same picture, newest first; the gallery shows one tile for each series. */
 let series = new Map<string, Picture[]>(), tops: Picture[] = [];
 /** The edit started from the open picture, and what came out of it. */
-let editing: number | null = null, ready: string | null = null, editError = "", change = "";
+let fast = false, editing: number | null = null, ready: string | null = null, editError = "", change = "";
 
 const rootOf = (p: Picture) => p.info.original ?? p.name;
 const versionsOf = (name: string): Picture[] => { const p = items.find((x) => x.name === name); return p ? series.get(rootOf(p))! : []; };
@@ -259,13 +259,15 @@ function editStatus() {
   form.querySelector<HTMLButtonElement>("button.primary")!.disabled = d !== null;
   form.querySelector<HTMLElement>("[data-act=cancelDraw]")!.hidden = !mine;
   input.disabled = mine;
+  const quick = form.elements.namedItem("fast") as HTMLInputElement, hurry = fast && !$("fast").hidden;
+  quick.disabled = mine;
   out.className = `small ${editError ? "bad" : "dim"}`;
   if (editError) { out.textContent = editError; return; }
   if (d) { out.textContent = !mine ? "Sto già generando un'altra immagine." : d.cancelling ? "Annullo…" : `Modifica in corso${d.progress === null ? "" : ` · ${Math.floor(d.progress * 100)}%`}${d.etaMs !== null ? ` · circa ${time(d.etaMs)} rimanenti` : ` · ${time(d.elapsedMs)} trascorsi`}`; return; }
-  const e = state!.engine, key = [m.id, open, m.options.steps, e.status, e.model, state!.drawn?.id].join("|");
+  const e = state!.engine, key = [m.id, open, hurry, m.options.steps, e.status, e.model, state!.drawn?.id].join("|");
   if (key === priced) { out.textContent = price; return; }
   priced = key; price = "";
-  void call("GET", `/api/draw/estimate?${new URLSearchParams({ model: m.id, edit: open })}`).catch(() => null).then((r: Estimate | null) => {
+  void call("GET", `/api/draw/estimate?${new URLSearchParams({ model: m.id, edit: open, fast: String(hurry) })}`).catch(() => null).then((r: Estimate | null) => {
     if (priced !== key) return;
     price = !r ? "" : `${r.etaMs === null ? "Durata: la saprò dopo la prima modifica" : `Circa ${time(r.etaMs)}${r.exact ? "" : ", stimati da altri formati"}${r.cold ? ", avvio compreso" : ""}`} · ${written(r.size)} · l'originale resta`;
     editStatus();
@@ -316,7 +318,7 @@ function show(name: string) {
   const facts = [i.model_name, i.width && i.height ? `${i.width}×${i.height}` : "", i.steps ? `${i.steps} passi` : "", i.seed !== undefined ? `seed ${i.seed}` : "", i.elapsed_s ? `${n(i.elapsed_s, 1)} s` : "", when(p.created), p.dir === state!.pictures.usual ? "" : p.dir].filter(Boolean).map(esc).join(" · ");
   v.innerHTML = `<div class="stage"><img src="${esc(src(name))}" alt="${esc(i.prompt ?? name)}" title="Clic per la grandezza reale"></div>${list.length > 1 ? `<nav class="versions" aria-label="Versioni">${history(list, name)}</nav>` : ""}
   <div class="caption"><p class="prompt">${esc(i.prompt ?? name)}</p><p class="dim small">${facts}</p>
-  ${able.length ? `<form id="editForm" class="row"><input name="change" class="grow" aria-label="Modifica da fare" autocomplete="off" required>${able.length > 1 ? `<select name="model" aria-label="Modello">${able.map((m) => `<option value="${esc(m.id)}" ${m.id === i.model ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select>` : ""}<button class="primary">Modifica</button>${button("cancelDraw", "", "Annulla")}</form><p class="small" id="editStatus" role="status"></p>` : ""}
+  ${able.length ? `<form id="editForm" class="row"><input name="change" class="grow" aria-label="Modifica da fare" autocomplete="off" required>${able.length > 1 ? `<select name="model" aria-label="Modello">${able.map((m) => `<option value="${esc(m.id)}" ${m.id === i.model ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select>` : ""}<label class="row" id="fast" title="Il modello rilegge una copia più piccola dell'immagine: fa prima, ma i dettagli fini possono cambiare."><input type="checkbox" name="fast">Veloce</label><button class="primary">Modifica</button>${button("cancelDraw", "", "Annulla")}</form><p class="small" id="editStatus" role="status"></p>` : ""}
   <div class="row">${button("step", "-1", "Precedente", "", at === 0 ? "disabled" : "")}${button("step", "1", "Successiva", "", at === tops.length - 1 ? "disabled" : "")}<span class="dim small grow">${at + 1} di ${tops.length}</span>${i.prompt && i.model && !i.edited_from ? button("reuse", "", "Riusa descrizione", "quiet") : ""}${bridge ? button("reveal", "", "Mostra nella cartella", "quiet") : `<a class="button" href="${esc(src(name))}" download="${esc(name)}">Salva copia</a>`}${button("deleteOpen", "", "Elimina", "quiet")}${button("closeViewer", "", "Chiudi")}</div></div>`;
   const stage = v.querySelector<HTMLElement>(".stage")!;
   stage.onclick = () => stage.classList.toggle("full");
@@ -326,11 +328,14 @@ function show(name: string) {
     const input = form.elements.namedItem("change") as HTMLInputElement;
     input.value = change;
     input.oninput = () => { change = input.value; editError = ""; editStatus(); };
-    form.onchange = () => editStatus();
+    const quick = form.elements.namedItem("fast") as HTMLInputElement;
+    quick.checked = fast;
+    $("fast").hidden = Math.min(i.width ?? 0, i.height ?? 0) <= 1024; // that small there is nothing to gain
+    form.onchange = () => { fast = quick.checked; editStatus(); };
     form.onsubmit = async (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       editError = "";
-      try { editing = (await call("POST", "/api/draw", { model: editModel(form).id, prompt: input.value, edit: name })).id; } catch (e) { editError = (e as Error).message; }
+      try { editing = (await call("POST", "/api/draw", { model: editModel(form).id, prompt: input.value, edit: name, fast: fast && !$("fast").hidden })).id; } catch (e) { editError = (e as Error).message; }
       editStatus();
     };
     editStatus();

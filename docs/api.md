@@ -59,9 +59,9 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 
 | Request | Body |
 | --- | --- |
-| `GET /api/draw/estimate?model=&size=` | `{"etaMs", "exact", "cold", "size"}`: how long a picture would take. `etaMs` is `null` until this computer has made one. With `edit=NAME` instead of `size`, how long an edit of that picture would. |
+| `GET /api/draw/estimate?model=&size=` | `{"etaMs", "exact", "cold", "size"}`: how long a picture would take. `etaMs` is `null` until this computer has made one. With `edit=NAME` instead of `size`, and `fast=true` if wanted, how long an edit of that picture would. |
 | `GET /api/folder?path=` | Whether pictures can be saved there. |
-| `POST /api/draw` | `{"model", "prompt", "size", "negative_prompt", "seed", "dir", "edit"}`. `edit` is the name of a picture to change as the prompt says: the result is a new picture, linked to it by `edited_from` and `original` in its details, and `size` can be left out. Only for models with `sizes.edit`. `dir` is a folder for this picture only. Starts one picture; follow `drawing` and `drawn` in the state. |
+| `POST /api/draw` | `{"model", "prompt", "size", "negative_prompt", "seed", "dir", "edit"}`. `edit` is the name of a picture to change as the prompt says: the result is a new picture, linked to it by `edited_from` and `original` in its details, and `size` can be left out. With `"fast": true` the model reads a smaller copy of it: quicker, but fine detail can change. Only for models with `sizes.edit`. `dir` is a folder for this picture only. Starts one picture; follow `drawing` and `drawn` in the state. |
 | `POST /api/draw/cancel` | Stops at the engine's next step. |
 | `GET /api/pictures`, `GET /api/pictures/NAME` | The gallery, and one picture. |
 | `POST /api/pictures?name=` | Brings a picture in, to be edited. The body is the PNG itself, with `Content-Type: image/png`. |

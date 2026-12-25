@@ -239,7 +239,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
       return undefined;
     }
     if (route === "GET /api/folder") return { path: await usableDir(url.searchParams.get("path")) };
-    if (route === "GET /api/draw/estimate") return q.studio.estimate(url.searchParams.get("model"), url.searchParams.get("size"), url.searchParams.has("edit") ? await q.gallery.source(url.searchParams.get("edit")) : undefined);
+    if (route === "GET /api/draw/estimate") return q.studio.estimate(url.searchParams.get("model"), url.searchParams.get("size"), url.searchParams.has("edit") ? { ...await q.gallery.source(url.searchParams.get("edit")), fast: url.searchParams.get("fast") === "true" } : undefined);
     if (route === "GET /api/pictures") return { items: await q.gallery.list() };
     if (req.method === "GET" && url.pathname.startsWith("/api/pictures/")) {
       let name: string;
@@ -285,7 +285,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     }
     const download = /^\/api\/hub\/downloads\/(\w+)$/.exec(url.pathname)?.[1];
     if (download && req.method === "POST") { await q.downloads.act(download, b.action); return {}; }
-    if (route === "POST /api/draw") return { id: q.studio.start(b, b.dir == null ? undefined : await usableDir(b.dir), b.edit == null ? undefined : await q.gallery.source(b.edit)) };
+    if (route === "POST /api/draw") return { id: q.studio.start(b, b.dir == null ? undefined : await usableDir(b.dir), b.edit == null ? undefined : { ...await q.gallery.source(b.edit), fast: b.fast === true }) };
     if (route === "POST /api/draw/cancel") { q.studio.cancel(); return {}; }
     if (route === "POST /api/pictures/delete") {
       try { return { deleted: await q.gallery.remove(b.names) }; } finally { q.studio.version++; q.changed(); }

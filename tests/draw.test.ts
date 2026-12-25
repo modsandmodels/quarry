@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { deflateSync } from "node:zlib";
 import { test, type TestContext } from "node:test";
 import { DrawClock, expected, totalMs } from "../src/core/draw-clock.ts";
 import { Gallery } from "../src/core/gallery.ts";
@@ -199,6 +200,13 @@ test("modifica: versioni collegate all'originale, immagine inviata al motore, or
   assert.notEqual((await s.call(`/api/draw/estimate?model=${s.id}&edit=${first.name}`)).json.etaMs, null);
   const measured = Object.keys(JSON.parse(await fs.readFile(path.join(s.home, "drawings.json"), "utf8"))).filter((k) => k.includes("|edit|")).map((k) => Number(k.split("|").at(-1)));
   assert.ok(measured.includes(832 * 1248 + 1024 * 1536), String(measured)); // the picture that is read counts too
+  // A smaller copy for the model, on request: less to read, and the result still as large as the picture.
+  const big = Buffer.from("89504e470d0a1a0a0000000d49484452000008000000060008020000000000000000", "hex"), px = deflateSync(Buffer.alloc((2048 * 3 + 1) * 1536, 0)), head = Buffer.alloc(8);
+  head.writeUInt32BE(px.length); head.write("IDAT", 4);
+  await fs.writeFile(path.join(s.q.gallery.dir, "grande.png"), Buffer.concat([big.subarray(0, 33), head, px, Buffer.alloc(4)]));
+  const took = async (fast: boolean) => { assert.equal((await edit("grande.png", "x", { fast })).status, 200); await s.done(); const b = Buffer.from(sent().at(-1).ref_images[0], "base64"), [top] = await items(); return [b.readUInt32BE(16), b.readUInt32BE(20), top.info.width, top.info.height, top.info.fast]; };
+  assert.deepEqual(await took(true), [1365, 1024, 2048, 1536, true]);
+  assert.deepEqual(await took(false), [2048, 1536, 2048, 1536, undefined]);
   // Without the first one the others stay together.
   await s.call("/api/pictures/delete", { names: [first.name] });
   await edit(third.name, "x"); await s.done();

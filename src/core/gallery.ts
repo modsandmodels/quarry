@@ -8,14 +8,14 @@ export interface PictureInfo {
   prompt: string; negative_prompt?: string; model: string; model_name: string; width: number; height: number; steps?: number; cfg?: number; seed?: number;
   elapsed_s?: number; created_at: string;
   /** For an edit: the picture it was made from, and the first one of the series. */
-  edited_from?: string; original?: string;
+  edited_from?: string; original?: string; /** Made from a smaller copy of it. */ fast?: boolean;
 }
 export interface Picture { name: string; dir: string; bytes: number; created: number; info: Partial<PictureInfo> }
 
 const details = (file: string): Promise<any> => fs.readFile(`${file}.json`, "utf8").then(JSON.parse).then((v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null), () => null);
 
 /** A picture chosen for editing. */
-export interface Source { file: string; name: string; original: string; width: number; height: number }
+export interface Source { file: string; name: string; original: string; width: number; height: number; /** Read a smaller copy: quicker, at the cost of fine detail. */ fast?: boolean }
 
 export const isPng = (b: Buffer): boolean => b.length >= 8 && b.readUInt32BE(0) === 0x89504e47;
 

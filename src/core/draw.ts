@@ -6,6 +6,7 @@ import type { Lease } from "./engine.ts";
 import type { Source } from "./gallery.ts";
 import type { Quarry } from "./quarry.ts";
 import { edited, framed } from "./prompt.ts";
+import { shrink } from "./shrink.ts";
 import { editSize, sides, sizeProblem } from "./sizes.ts";
 import { type Model, type Options, UserError } from "./types.ts";
 import { sleep, writeAtomic } from "./util.ts";
@@ -23,11 +24,19 @@ export function loraFile(o: Options): { file: string; name: string } | null {
   return { file, name: path.relative(dir, file).split(path.sep).join("/") };
 }
 
-/** The pixels that set the pace. An edit also reads the picture it starts from, which the engine brings to 1024-2048 on the short side. */
+/** The engine reads the picture to be edited at 1024 pixels at least on its short side, and 2048 at most. */
+const LEAST = 1024, MOST = 2048;
+
+/** The pixels that set the pace. An edit also reads the picture it starts from. */
 function workload(width: number, height: number, from?: Source): number {
   if (!from) return width * height;
-  const short = Math.min(from.width, from.height), k = Math.min(2048, Math.max(1024, short)) / short;
+  const short = Math.min(from.width, from.height), k = (from.fast ? LEAST : Math.min(MOST, Math.max(LEAST, short))) / short;
   return width * height + Math.round(from.width * from.height * k * k);
+}
+
+async function reference(from: Source): Promise<Buffer> {
+  const png = await fs.readFile(from.file);
+  return from.fast ? shrink(png, LEAST).catch(() => { throw new UserError("L'immagine è danneggiata."); }) : png;
 }
 
 /** Makes one picture at a time and keeps it, whether or not a window is open. */
@@ -129,7 +138,7 @@ export class Studio {
     const tick = setInterval(publish, 1000);
     let lease: Lease | null = null;
     try {
-      const sent = from ? { prompt: edited(request.prompt, model.sizes), ref_images: [await fs.readFile(from.file, "base64")] } : { prompt: framed(request.prompt, model.sizes) };
+      const sent = from ? { prompt: edited(request.prompt, model.sizes), ref_images: [(await reference(from)).toString("base64")] } : { prompt: framed(request.prompt, model.sizes) };
       lease = await e.acquire(model.id, abort.signal);
       clock.begin(Date.now());
       publish();
@@ -140,7 +149,7 @@ export class Studio {
       for (const b of images) {
         const png = Buffer.from(b, "base64"), info = {
         prompt: request.prompt, ...(request.negative_prompt ? { negative_prompt: request.negative_prompt } : {}), model: model.id, model_name: model.name, width: request.width, height: request.height,
-        steps: request.sample_params.sample_steps, cfg: request.sample_params.guidance.txt_cfg, seed: request.seed, elapsed_s: Math.round((now - began) / 100) / 10, created_at: new Date(now).toISOString(), ...(from ? { edited_from: from.name, original: from.original } : {}),
+        steps: request.sample_params.sample_steps, cfg: request.sample_params.guidance.txt_cfg, seed: request.seed, elapsed_s: Math.round((now - began) / 100) / 10, created_at: new Date(now).toISOString(), ...(from ? { edited_from: from.name, original: from.original, ...(from.fast ? { fast: true } : {}) } : {}),
         };
         // Minutes of work must not be lost because a disk was unplugged meanwhile.
         names.push(await g.save(png, info, dir).catch((err) => { if (dir === g.dir) throw err; note = `${(err as Error).message} L'immagine è in ${g.dir}.`; return g.save(png, info); }));
