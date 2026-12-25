@@ -13,6 +13,7 @@ import { type AgentId, agents, writeGuide } from "./agents.ts";
 import { Downloads } from "./downloads.ts";
 import { Hub } from "./hub.ts";
 import { reapOrphan } from "./process.ts";
+import { type SizeChoice, sizeProblem, sizesOf } from "./sizes.ts";
 import { type SavedModel, Store } from "./store.ts";
 import { readSystem, type SystemInfo } from "./system.ts";
 import type { Backend, Detection, Model, Options } from "./types.ts";
@@ -64,7 +65,7 @@ export class Quarry {
   /** Names given to scanned files. Kept while Quarry runs: a name in use never passes to another file. */
   private readonly names = new Map<string, string>();
   /** Pictures made here. The desktop app points it at the system's own folder. */
-  readonly gallery = new Gallery(path.join(os.homedir(), "Pictures", "Quarry"));
+  readonly gallery = new Gallery(path.join(os.homedir(), "Pictures", "Quarry"), () => this.store.config.pictures);
   readonly studio: Studio;
   /** The port in use, which a new setting changes only at the next start. */
   port: number | null = null;
@@ -176,7 +177,7 @@ export class Quarry {
 
   private async describe(m: SavedModel): Promise<Model | null> {
     const info = await inspect(m.path);
-    if (!m.added && info.architecture && NOT_LANGUAGE.test(info.architecture)) return null;
+    if (!m.added && !m.backend && (info.family || (info.architecture && NOT_LANGUAGE.test(info.architecture)))) return null;
     const candidates = this.backends.filter((b) => b.accepts(m.path));
     // An explicit choice wins; otherwise the first installed backend that reads this file.
     const b = (m.backend && this.backend(m.backend)) || candidates.find((c) => this.detections[c.id]?.installed) || candidates[0];
@@ -185,7 +186,7 @@ export class Quarry {
     if (b?.id === "llama.cpp") vision = Boolean(options.mmproj || (await findProjector(m.path)));
     return {
       id: m.id, path: m.path, name: m.name ?? path.basename(m.path).replace(/(-00001-of-\d+)?\.\w+$/, ""), backend: b?.id ?? m.backend ?? "",
-      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, moe: info.moe, vision,
+      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, moe: info.moe, vision, ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes) } : {}),
       problem: info.problem ?? (b ? undefined : "Nessun backend legge questo formato."),
     };
   }
@@ -209,6 +210,9 @@ export class Quarry {
     return { model, backend, binary, launch };
   }
 
+  /** How long this model's last load took; image engines read their weights later, so for them it is short. */
+  loadMs(m: Model): number { const p = this.loads[loadKey(m)]; return isProfile(p) ? p.startMs + p.weightsMs + p.finishMs : 0; }
+
   private async checkMemory({ model, backend }: Prepared): Promise<string | null> {
     const { ram, gpus } = await readSystem();
     const room = gpus.map((g) => Math.max(0, g.totalMiB - g.usedMiB));
@@ -222,12 +226,13 @@ export class Quarry {
     return `${text} Una parte verrà letta dal disco e sarà più lento.`;
   }
 
-  async saveModel(id: string, patch: { name?: string; backend?: string; options?: Options; hidden?: boolean }): Promise<void> {
+  async saveModel(id: string, patch: { name?: string; backend?: string; options?: Options; hidden?: boolean; sizes?: SizeChoice | null }): Promise<void> {
     const cur = this.models.find((m) => m.id === id);
     if (!cur) throw new UserError("Modello non trovato.", 404);
     const b = this.backend(patch.backend ?? cur.backend);
     if (!b) throw new UserError("Backend sconosciuto.");
     const options = patch.options && checkOptions(b, patch.options);
+    const sizes = patch.sizes && checkSizes(cur, patch.sizes);
     await this.store.update((c) => {
       let m = c.models.find((x) => x.id === id);
       if (!m) c.models.push(m = { id, path: cur.path });
@@ -235,6 +240,7 @@ export class Quarry {
       if (patch.backend) m.backend = patch.backend;
       if (options) m.options = { ...(patch.backend && patch.backend !== cur.backend ? {} : m.options), ...options };
       if (patch.hidden !== undefined) m.hidden = patch.hidden;
+      if (sizes && (sizes.added.length || sizes.hidden.length)) m.sizes = sizes; else if (patch.sizes !== undefined) delete m.sizes;
     });
     await this.refresh();
   }
@@ -244,7 +250,7 @@ export class Quarry {
     if (backend && !this.backend(backend)) throw new UserError("Backend sconosciuto.");
     const info = await inspect(p);
     if (info.problem) throw new UserError(info.problem);
-    if (!backend && (/\.safetensors$/i.test(p) || (info.architecture && NOT_LANGUAGE.test(info.architecture)))) backend = this.backends.find((b) => b.kind === "image")?.id;
+    if (!backend && (/\.safetensors$/i.test(p) || info.family || (info.architecture && NOT_LANGUAGE.test(info.architecture)))) backend = this.backends.find((b) => b.kind === "image")?.id;
     if (!backend && !this.backends.some((b) => b.accepts(p))) throw new UserError("Nessun backend legge questo formato.");
     const old = this.store.config.models.find((m) => m.path === p) ?? this.models.find((m) => m.path === p);
     const base = old?.id ?? slug(path.basename(p).replace(/\.\w+$/, ""));
@@ -286,6 +292,18 @@ export class Quarry {
   }
 
   async exists(dir: string): Promise<boolean> { return fs.stat(dir).then((s) => s.isDirectory(), () => false); }
+}
+
+/** What the user asked for, reduced to what differs from the model's own sizes. */
+function checkSizes(m: Model, input: SizeChoice): SizeChoice {
+  const s = m.sizes;
+  if (!s) throw new UserError(`${m.name} non genera immagini.`);
+  if (![input.added, input.hidden].every(Array.isArray)) throw new UserError("I formati non sono validi.");
+  const added = [...new Set(input.added)].filter((x) => !s.native.includes(x)), hidden = [...new Set(input.hidden)].filter((x) => s.native.includes(x));
+  for (const x of added) { const why = sizeProblem(x, s.step); if (why) throw new UserError(why); }
+  if (added.length > 100) throw new UserError("Troppi formati.");
+  if (!added.length && hidden.length === s.native.length) throw new UserError("Lascia almeno un formato.");
+  return { added, hidden };
 }
 
 export function checkOptions(b: Backend, input: Options): Options {

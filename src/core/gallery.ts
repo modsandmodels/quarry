@@ -7,44 +7,76 @@ export interface PictureInfo {
   prompt: string; negative_prompt?: string; model: string; model_name: string; width: number; height: number; steps: number; cfg: number; seed: number;
   elapsed_s: number; created_at: string;
 }
-export interface Picture { name: string; bytes: number; created: number; info: Partial<PictureInfo> }
+export interface Picture { name: string; dir: string; bytes: number; created: number; info: Partial<PictureInfo> }
+
+const details = (file: string): Promise<any> => fs.readFile(`${file}.json`, "utf8").then(JSON.parse).then((v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null), () => null);
 
 const NAME = /^[^/\\:*?"<>|\0]+\.png$/i;
 
-/** A plain folder of PNG files, each with its details beside it as `file.png.json`. The files are the only record. */
+/** A folder the user chose for pictures: it must be there already, so that an unplugged disk is not mistaken for an empty one. */
+export async function usableDir(dir: unknown): Promise<string> {
+  if (typeof dir !== "string" || !path.isAbsolute(dir)) throw new UserError("Indica il percorso completo della cartella.");
+  const p = path.resolve(dir);
+  if (!(await fs.stat(p).then((s) => s.isDirectory(), () => false))) throw new UserError(`Cartella non trovata: ${p}`);
+  if (!(await fs.access(p, fs.constants.W_OK).then(() => true, () => false))) throw new UserError(`Non posso scrivere in ${p}.`);
+  return p;
+}
+
+/**
+ * Plain folders of PNG files, each with its details beside it as `file.png.json`. The files are the only record.
+ * In the folders the user chose, which can hold anything, only the pictures made here count.
+ */
 export class Gallery {
   dir: string;
   /** Moves a file to the system's bin. Without one, deleting is for good. */
   trash: ((file: string) => Promise<void>) | null = null;
-  constructor(dir: string) { this.dir = dir; }
+  private readonly chosen: () => { dir: string | null; seen: string[] };
+  constructor(dir: string, chosen: () => { dir: string | null; seen: string[] } = () => ({ dir: null, seen: [] })) { this.dir = dir; this.chosen = chosen; }
+
+  /** Where the next picture goes. */
+  get target(): string { return this.chosen().dir ?? this.dir; }
+  private folders(): string[] { const c = this.chosen(); return [...new Set([this.dir, ...(c.dir ? [c.dir] : []), ...c.seen])]; }
+  private async mine(file: string): Promise<boolean> {
+    if (!(await fs.lstat(file).then((s) => s.isFile(), () => false))) return false;
+    return path.dirname(file) === path.resolve(this.dir) || typeof (await details(file))?.model === "string";
+  }
 
   /** The file behind a name, or an error: names come from outside and must stay in the folder. */
   async file(name: unknown): Promise<string> {
-    const file = typeof name === "string" && NAME.test(name) && !name.startsWith(".") ? path.join(this.dir, name) : null;
-    if (!file || !(await fs.lstat(file).then((s) => s.isFile(), () => false))) throw new UserError("Immagine non trovata.", 404);
-    return file;
+    if (typeof name === "string" && NAME.test(name) && !name.startsWith("."))
+      for (const d of this.folders()) { const file = path.join(d, name); if (await this.mine(file)) return file; }
+    throw new UserError("Immagine non trovata.", 404);
   }
 
   async list(): Promise<Picture[]> {
-    const names = (await fs.readdir(this.dir).catch((e) => { if (e.code === "ENOENT") return [] as string[]; throw e; })).filter((n) => NAME.test(n) && !n.startsWith("."));
-    const all = await eachLimited(names, 16, async (name): Promise<Picture | null> => {
-      const file = path.join(this.dir, name), s = await fs.lstat(file).catch(() => null);
+    const taken = new Set<string>(), files: string[] = [];
+    for (const d of this.folders()) {
+      // A chosen folder can be on a disk that is away: its pictures come back with it.
+      const names = await fs.readdir(d).catch((e) => { if (d !== this.dir || e.code === "ENOENT") return [] as string[]; throw e; }), all = new Set(names);
+      for (const n of names) {
+        if (!NAME.test(n) || n.startsWith(".") || taken.has(n) || (d !== this.dir && !all.has(`${n}.json`))) continue;
+        if (d !== this.dir && !(await this.mine(path.join(d, n)))) continue;
+        taken.add(n); files.push(path.join(d, n));
+      }
+    }
+    const all = await eachLimited(files, 16, async (file): Promise<Picture | null> => {
+      const s = await fs.lstat(file).catch(() => null);
       if (!s?.isFile()) return null;
-      const info = await fs.readFile(`${file}.json`, "utf8").then(JSON.parse).catch(() => null);
-      const at = Date.parse(info?.created_at);
-      return { name, bytes: s.size, created: Number.isFinite(at) ? at : s.mtimeMs, info: info && typeof info === "object" && !Array.isArray(info) ? info : {} };
+      const info = await details(file), at = Date.parse(info?.created_at);
+      return { name: path.basename(file), dir: path.dirname(file), bytes: s.size, created: Number.isFinite(at) ? at : s.mtimeMs, info: info ?? {} };
     });
     return all.filter((p): p is Picture => p !== null).sort((a, b) => b.created - a.created || b.name.localeCompare(a.name));
   }
 
-  async save(png: Buffer, info: PictureInfo): Promise<string> {
+  async save(png: Buffer, info: PictureInfo, dir = this.dir): Promise<string> {
     if (png.length < 8 || png.readUInt32BE(0) !== 0x89504e47) throw new UserError("Il motore non ha restituito un'immagine PNG.", 502);
-    await fs.mkdir(this.dir, { recursive: true });
+    if (dir === this.dir) await fs.mkdir(dir, { recursive: true }); else await usableDir(dir);
     const d = new Date(info.created_at), two = (n: number) => String(n).padStart(2, "0");
     const base = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}_${info.seed}`;
     for (let n = 1; ; n++) {
-      const name = `${base}${n > 1 ? `_${n}` : ""}.png`, file = path.join(this.dir, name);
-      if (await fs.lstat(file).then(() => true, () => false)) continue;
+      const name = `${base}${n > 1 ? `_${n}` : ""}.png`, file = path.join(dir, name);
+      // One name, one picture, across all folders.
+      if ((await Promise.all([...new Set([dir, ...this.folders()])].map((d) => fs.lstat(path.join(d, name)).then(() => true, () => false)))).some(Boolean)) continue;
       await writeAtomic(file, png);
       await writeAtomic(`${file}.json`, JSON.stringify(info, null, 2) + "\n");
       return name;

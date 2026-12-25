@@ -5,6 +5,8 @@ import { timingsToMetrics } from "./backends/shared.ts";
 import { AGENTS, agents, removeGuide } from "./agents.ts";
 import { guideText } from "./guide.ts";
 import { loraFile } from "./draw.ts";
+import { usableDir } from "./gallery.ts";
+import { framed } from "./prompt.ts";
 import { isOwnUser } from "./peer.ts";
 import type { Quarry } from "./quarry.ts";
 import type { Lease } from "./engine.ts";
@@ -70,7 +72,7 @@ export function snapshot(q: Quarry) {
   const c = q.store.config;
   return {
     version: VERSION, engine: q.engine.state, metrics: q.engine.metrics, system: q.system,
-    drawing: q.studio.current, drawn: q.studio.last, pictures: { version: q.studio.version, dir: q.gallery.dir, trash: q.gallery.trash !== null },
+    drawing: q.studio.current, drawn: q.studio.last, pictures: { version: q.studio.version, dir: q.gallery.target, usual: q.gallery.dir, trash: q.gallery.trash !== null },
     models: q.models, notices: q.notices, downloads: q.downloads.list(), hub: { user: q.hub.user },
     agents: agents.map((a) => ({ id: a.id, name: a.name, found: q.agentsFound[a.id] ?? false, error: q.agentErrors[a.id] ?? null, ...c.agents[a.id] })), guideError: q.agentErrors.guide ?? null,
     settings: { port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, agentGuide: c.agentGuide, autostart: q.autostartOn },
@@ -139,13 +141,13 @@ async function infer(q: Quarry, req: IncomingMessage, res: ServerResponse, url: 
 
 export function imageBody(body: any, lease: Lease): string {
   const o = lease.model.options;
-  const extra: any = { sample_params: { sample_steps: Number(body.steps ?? o.steps), guidance: { txt_cfg: Number(body.cfg ?? o.cfg) } }, seed: Number.isInteger(body.seed) ? body.seed : -1 };
+  const extra: any = { sample_params: { sample_steps: Number(body.steps ?? o.steps), guidance: { txt_cfg: Number(lease.model.sizes?.cfg ?? body.cfg ?? o.cfg) } }, seed: Number.isInteger(body.seed) ? body.seed : -1 };
   if (body.negative_prompt) extra.negative_prompt = String(body.negative_prompt);
   // This route takes the name as a file path: only the engine's own API looks it up in --lora-model-dir.
   const lora = loraFile(o);
   if (lora) extra.lora = [{ path: lora.file, multiplier: 1 }];
   return JSON.stringify({
-    prompt: `${String(body.prompt ?? "")}<sd_cpp_extra_args>${JSON.stringify(extra)}</sd_cpp_extra_args>`,
+    prompt: `${framed(String(body.prompt ?? ""), lease.model.sizes)}<sd_cpp_extra_args>${JSON.stringify(extra)}</sd_cpp_extra_args>`,
     n: body.n ?? 1, size: body.size ?? "1024x1024", output_format: "png",
   });
 }
@@ -236,6 +238,8 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
       res.end(a.data);
       return undefined;
     }
+    if (route === "GET /api/folder") return { path: await usableDir(url.searchParams.get("path")) };
+    if (route === "GET /api/draw/estimate") return q.studio.estimate(url.searchParams.get("model"), url.searchParams.get("size"));
     if (route === "GET /api/pictures") return { items: await q.gallery.list() };
     if (req.method === "GET" && url.pathname.startsWith("/api/pictures/")) {
       let name: string;
@@ -273,7 +277,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     }
     const download = /^\/api\/hub\/downloads\/(\w+)$/.exec(url.pathname)?.[1];
     if (download && req.method === "POST") { await q.downloads.act(download, b.action); return {}; }
-    if (route === "POST /api/draw") return { id: q.studio.start(b) };
+    if (route === "POST /api/draw") return { id: q.studio.start(b, b.dir == null ? undefined : await usableDir(b.dir)) };
     if (route === "POST /api/draw/cancel") { q.studio.cancel(); return {}; }
     if (route === "POST /api/pictures/delete") {
       try { return { deleted: await q.gallery.remove(b.names) }; } finally { q.studio.version++; q.changed(); }
@@ -290,16 +294,20 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
         if (!q.autostart) throw new UserError("L'avvio automatico è disponibile solo nell'app installata.", 409);
       }
       const before = q.store.config;
+      if (b.pictures !== undefined && (!b.pictures || typeof b.pictures !== "object" || b.pictures.dir === undefined)) throw new UserError("La cartella delle immagini non è valida.");
+      const dir = b.pictures && (b.pictures.dir === null ? null : await usableDir(b.pictures.dir));
       const wanted = b.agents === undefined ? {} : b.agents;
       if (!wanted || typeof wanted !== "object" || Array.isArray(wanted) || Object.entries(wanted).some(([k, v]) => !AGENTS.includes(k as any) || !v || typeof v !== "object")) throw new UserError("Le opzioni degli agenti non sono valide.");
       await q.store.update((c) => {
         for (const k of ["port", "modelDirs", "idleMinutes", "agentGuide"] as const) if (b[k] !== undefined) (c as any)[k] = b[k];
+        if (dir !== undefined) { const p = c.pictures; if (p.dir && p.dir !== dir && !p.seen.includes(p.dir)) p.seen.push(p.dir); p.dir = dir === q.gallery.dir ? null : dir; }
         for (const k of AGENTS) if (wanted[k]) c.agents[k] = { on: wanted[k].on ?? c.agents[k].on, except: wanted[k].except ?? c.agents[k].except };
         for (const [k, v] of Object.entries(b.backends ?? {})) c.backends[k] = typeof v === "string" && v ? { path: v } : {};
       });
       // Last, and undone with the rest: a refused request changes nothing.
       if (b.autostart !== undefined) try { await q.autostart!.set(b.autostart); } catch (e) { await q.store.update((c) => { Object.assign(c, before); }); throw e; }
       const now = q.store.config;
+      if (dir !== undefined) q.studio.version++; // the gallery now covers other folders
       for (const a of agents) if (before.agents[a.id].on && !now.agents[a.id].on) await a.remove();
       if (before.agentGuide && !now.agentGuide) await removeGuide();
       await q.refresh();

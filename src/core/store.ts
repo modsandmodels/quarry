@@ -1,11 +1,12 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { AGENTS, type AgentId, type AgentSetting } from "./agents.ts";
+import { type SizeChoice, sizeProblem } from "./sizes.ts";
 import type { Options } from "./types.ts";
 import { UserError } from "./types.ts";
 import { writeAtomic } from "./util.ts";
 
-export interface SavedModel { id: string; path: string; name?: string; backend?: string; options?: Options; hidden?: boolean; added?: boolean }
+export interface SavedModel { id: string; path: string; name?: string; backend?: string; options?: Options; hidden?: boolean; added?: boolean; sizes?: SizeChoice }
 export interface Config {
   port: number;
   /** Folders scanned for models. */
@@ -20,9 +21,11 @@ export interface Config {
   agents: Record<AgentId, AgentSetting>;
   /** Keep the guide for coding agents installed. Not shown in the window. */
   agentGuide: boolean;
+  /** Where new pictures go (null: the usual folder), and the other folders that hold some. */
+  pictures: { dir: string | null; seen: string[] };
 }
 
-export const DEFAULTS: Config = { port: 7411, modelDirs: [], backends: {}, models: [], idleMinutes: 0, agentGuide: true, agents: { opencode: { on: false, except: [] }, dsh: { on: false, except: [] }, pi: { on: false, except: [] } } };
+export const DEFAULTS: Config = { port: 7411, modelDirs: [], backends: {}, models: [], idleMinutes: 0, agentGuide: true, pictures: { dir: null, seen: [] }, agents: { opencode: { on: false, except: [] }, dsh: { on: false, except: [] }, pi: { on: false, except: [] } } };
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
@@ -32,7 +35,9 @@ export function validateConfig(c: Config): Config {
   if (!strings(c.modelDirs)) fail("L'elenco delle cartelle non è valido.");
   if (!c.backends || typeof c.backends !== "object" || Array.isArray(c.backends)) fail("La configurazione dei backend non è valida.");
   if (!Array.isArray(c.models) || !c.models.every((m) => m && typeof m.id === "string" && typeof m.path === "string")) fail("L'elenco dei modelli non è valido.");
+  if (c.models.some((m) => m.sizes !== undefined && ![m.sizes?.added, m.sizes?.hidden].every((l) => Array.isArray(l) && l.every((s) => !sizeProblem(s))))) fail("I formati delle immagini non sono validi.");
   if (typeof c.idleMinutes !== "number" || !(c.idleMinutes >= 0 && c.idleMinutes <= 10080)) fail("Il tempo di inattività non è valido.");
+  if (!c.pictures || !(c.pictures.dir === null || typeof c.pictures.dir === "string") || !strings(c.pictures.seen)) fail("La cartella delle immagini non è valida.");
   if (typeof c.agentGuide !== "boolean") fail("L'opzione della guida non è valida.");
   if (!c.agents || Object.keys(c.agents).some((k) => !AGENTS.includes(k as AgentId)) || !AGENTS.every((k) => typeof c.agents[k]?.on === "boolean" && strings(c.agents[k].except))) fail("Le opzioni degli agenti non sono valide.");
   return c;

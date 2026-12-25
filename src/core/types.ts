@@ -1,4 +1,5 @@
 /** Everything a backend has to tell Quarry. See docs/backends.md. */
+import type { ModelSizes } from "./sizes.ts";
 
 export type OptionValue = string | number | boolean;
 export type Options = Record<string, OptionValue>;
@@ -29,6 +30,8 @@ export interface Model {
   /** true/false when the file says so, undefined when unknown. */
   moe?: boolean;
   vision?: boolean;
+  /** Picture sizes, for image models. */
+  sizes?: ModelSizes;
   /** Why the model cannot be loaded, in words for the user. */
   problem?: string;
 }

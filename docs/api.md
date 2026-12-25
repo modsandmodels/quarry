@@ -51,15 +51,17 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `GET /api/logs` | The engine's output. |
 | `POST /api/refresh` | Looks for models and engines again. |
 | `POST /api/models` | `{"path", "backend"}` |
-| `PATCH /api/models/ID` | `{"name", "backend", "options", "hidden"}` |
+| `PATCH /api/models/ID` | `{"name", "backend", "options", "hidden", "sizes"}`. `sizes` is for image models: `{"added", "hidden"}`, the changes to the sizes the model is made for, or `null` to drop them. The state gives each image model `sizes` with `known`, `source`, `step`, `native`, `added`, `hidden` and `shown`, plus `cfg` (the only one the model works with, or `null`) and `framed` (short Italian descriptions are put in a longer sentence for it). |
 | `DELETE /api/models/ID` | Removes it from the list. The file stays. |
-| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "agents", "agentGuide", "autostart", "port"}`. `agents` is `{"opencode": {"on", "except"}, "dsh": …, "pi": …}`, where `except` lists the models an agent does not see. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
+| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "agents", "agentGuide", "autostart", "port", "pictures"}`. `pictures` is `{"dir"}`, the folder for new pictures, or `null` for the usual one. `agents` is `{"opencode": {"on", "except"}, "dsh": …, "pi": …}`, where `except` lists the models an agent does not see. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
 
 ## Pictures and downloads
 
 | Request | Body |
 | --- | --- |
-| `POST /api/draw` | `{"model", "prompt", "size", "negative_prompt", "seed"}`. Starts one picture; follow `drawing` and `drawn` in the state. |
+| `GET /api/draw/estimate?model=&size=` | `{"etaMs", "exact", "cold"}`: how long a picture would take. `etaMs` is `null` until this computer has made one. |
+| `GET /api/folder?path=` | Whether pictures can be saved there. |
+| `POST /api/draw` | `{"model", "prompt", "size", "negative_prompt", "seed", "dir"}`. `dir` is a folder for this picture only. Starts one picture; follow `drawing` and `drawn` in the state. |
 | `POST /api/draw/cancel` | Stops at the engine's next step. |
 | `GET /api/pictures`, `GET /api/pictures/NAME` | The gallery, and one picture. |
 | `POST /api/pictures/delete` | `{"names"}`. The desktop app moves them to the bin. |

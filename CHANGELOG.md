@@ -2,6 +2,17 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.5.0 - 2026-12-25
+
+- Quarry recognises thirteen families of image models by their weights and offers the sizes their makers publish. A `.safetensors` that declares its own size is believed; for any other model the common sizes are offered, and the window says so.
+- Sizes by hand, and a choice of which ones each model shows. Both are remembered for that model.
+- An image model added by hand, or found in a folder, is no longer taken for a text model when Quarry recognises it.
+- A size the engine would have rounded up is refused, with the closest one that works.
+- The time a picture will take is shown before starting it, from size, steps and what this computer took before.
+- Pictures can go to another folder, from now on or for the next one only. The gallery shows them all. If the folder is gone when the picture is ready, it is saved in the usual one.
+- MiniMax-H3-Image draws what a short Italian description says: the text is put inside a longer Italian sentence before it reaches the model. The gallery keeps the original.
+- CFG is no longer offered for models that work with one value only. With MiniMax-H3-Image any other gave "prompt encoding failed".
+
 ## 1.4.0 - 2026-12-25
 
 - Thirteen picture sizes, up to 2048 x 2048 and 2560 x 1440, in three groups with their proportions.

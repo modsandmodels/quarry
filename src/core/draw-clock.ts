@@ -1,12 +1,27 @@
 export type DrawPhase = "loading" | "preparing" | "sampling" | "finishing";
 /** How long a picture took last time. */
-export interface DrawProfile { prepMs: number; stepMs: number; tailMs: number; pixels: number }
+export interface DrawProfile { prepMs: number; stepMs: number; tailMs: number; pixels: number; /** The card it was measured on. */ gpu?: string }
 export interface DrawProgress { phase: DrawPhase; step: number | null; steps: number | null; progress: number | null; elapsedMs: number; etaMs: number | null }
 
 export const isDrawProfile = (p: any): p is DrawProfile => [p?.prepMs, p?.stepMs, p?.tailMs].every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0) && p.pixels > 0;
 
 /** The same work on another size takes about as long per pixel. */
 export const scaled = (p: DrawProfile, pixels: number): DrawProfile => { const k = pixels / p.pixels; return { prepMs: p.prepMs, stepMs: p.stepMs * k, tailMs: p.tailMs * k, pixels }; };
+
+/**
+ * What to expect at a size, from the ones already measured. Large pictures cost more per pixel: two sizes tell how
+ * much more for this model on this computer; with only one, the time per pixel is taken to stay the same.
+ */
+export function expected(measured: DrawProfile[], pixels: number): DrawProfile | undefined {
+  const far = (p: DrawProfile) => Math.abs(Math.log(p.pixels / pixels)), [near, ...rest] = [...measured].sort((a, b) => far(a) - far(b));
+  if (!near || near.pixels === pixels) return near;
+  const other = rest.find((p) => Math.abs(Math.log(p.pixels / near.pixels)) > 0.25 && p.stepMs > 0);
+  const power = other && near.stepMs > 0 ? Math.min(2, Math.max(1, Math.log(near.stepMs / other.stepMs) / Math.log(near.pixels / other.pixels))) : 1;
+  return { ...scaled(near, pixels), stepMs: near.stepMs * (pixels / near.pixels) ** power };
+}
+
+/** The whole picture, engine ready. */
+export const totalMs = (p: DrawProfile, steps: number): number => p.prepMs + Math.max(0, steps - 1) * p.stepMs + p.tailMs;
 
 /**
  * Turns the engine's stages into a percentage and a time left. Steps all take the same time, so this picture's own

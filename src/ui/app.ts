@@ -184,8 +184,9 @@ function edit(id: string) {
   const m = state!.models.find((x) => x.id === id);
   if (!m) return;
   const d = $<HTMLDialogElement>("dialog"), b = backendOf(m.backend);
-  const options = b?.options ?? [], basic = options.filter((o) => o.basic);
-  const choices = state!.backends;
+  // Some models work with one CFG only: nothing to choose there.
+  const options = (b?.options ?? []).filter((o) => o.key !== "cfg" || m.sizes?.cfg == null), basic = options.filter((o) => o.basic);
+  const choices = state!.backends, shown = options;
   d.onclose = null;
   d.innerHTML = `<form><h1>${esc(m.name)}</h1><p class="dim small" style="overflow-wrap:anywhere">${esc(m.path)}</p>${basic.length ? `<div class="form">${basic.map((o) => field(o, m)).join("")}</div>` : ""}
   <details><summary>Avanzate</summary><div class="form"><label>Nome<input name=":name" value="${esc(m.name)}" required></label><label>Backend<select name=":backend">${choices.map((c) => `<option value="${esc(c.id)}" ${c.id === m.backend ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>${options.filter((o) => !o.basic).map((o) => field(o, m)).join("")}</div></details>
@@ -196,7 +197,7 @@ function edit(id: string) {
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const data = new FormData(form), backend = data.get(":backend") as string, options: Record<string, unknown> = {};
-    if (backend === m.backend) for (const o of b?.options ?? []) options[o.key] = o.type === "switch" ? data.has(o.key) : o.type === "number" ? Number(data.get(o.key)) : data.get(o.key);
+    if (backend === m.backend) for (const o of shown) options[o.key] = o.type === "switch" ? data.has(o.key) : o.type === "number" ? Number(data.get(o.key)) : data.get(o.key);
     try { apply(await call("PATCH", `/api/models/${encodeURIComponent(id)}`, { name: data.get(":name"), backend, options })); d.close(); if (backend !== m.backend) { edit(id); d.querySelector("details")!.open = true; } }
     catch (e) { $("formError").textContent = (e as Error).message; }
   };

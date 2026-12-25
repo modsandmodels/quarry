@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { DrawClock } from "../src/core/draw-clock.ts";
+import { DrawClock, expected, totalMs } from "../src/core/draw-clock.ts";
 import { Gallery } from "../src/core/gallery.ts";
-import { SIZES } from "../src/ui/sizes.ts";
 import { studio, tempHome, until } from "./helpers.ts";
 
 const skip = process.platform === "win32"; // the stand-in is a script, which Windows cannot start directly
@@ -57,7 +56,7 @@ test("generazione: salvata con i suoi dati, seguita passo per passo", { skip }, 
   assert.equal(items.length, 1);
   assert.deepEqual([p.info.prompt, p.info.width, p.info.height, p.info.steps, p.info.model], ["una mela", 512, 768, 4, s.id]);
   assert.ok(Number.isInteger(p.info.seed) && p.info.seed >= 0);
-  assert.deepEqual((await s.call("/api/state")).json.drawn, { id: 1, names: [p.name], error: null });
+  assert.deepEqual((await s.call("/api/state")).json.drawn, { id: 1, names: [p.name], error: null, note: null });
   const file = await fetch(`${s.base}/api/pictures/${encodeURIComponent(p.name)}`);
   assert.deepEqual([file.headers.get("content-type"), (await file.arrayBuffer()).byteLength], ["image/png", p.bytes]);
   await s.draw({ seed: 5 }); // now there is something to base an estimate on
@@ -122,12 +121,55 @@ test("galleria: solo i propri file, eliminazione completa o nessuna", async (t) 
   await fs.stat(path.join(home, "fuori.png"));
 });
 
-test("formati proposti: il motore li prende così come sono, senza ripetizioni", () => {
-  const all = SIZES.flatMap(([, list]) => list);
-  assert.equal(new Set(all.map(([s]) => s)).size, all.length);
-  for (const [size, ratio] of all) {
-    const [w, h] = size.split("x").map(Number) as [number, number], [a, b] = ratio.split(":").map(Number) as [number, number];
-    assert.ok([w, h].every((v) => v % 32 === 0 && v <= 4096), size);
-    assert.ok(Math.abs(w / h / (a / b) - 1) < 0.04, `${size} non è ${ratio}`);
-  }
+test("stima prima di avviare: niente senza misure, poi secondo formato, passi e avvio", { skip }, async (t) => {
+  const s = await images(t), ask = async (size = "512x768") => (await s.call(`/api/draw/estimate?model=${s.id}&size=${size}`)).json;
+  assert.deepEqual(await ask(), { etaMs: null, exact: false, cold: true });
+  await s.draw(); await s.done();
+  const warm = await ask(), big = await ask("1024x1536");
+  assert.deepEqual([warm.cold, warm.exact, big.exact], [false, false, false]); // so far only a cold start was measured
+  assert.ok(warm.etaMs > 0 && big.etaMs > warm.etaMs);
+  await s.draw(); await s.done();
+  const exact = await ask();
+  assert.equal(exact.exact, true);
+  await s.call(`/api/models/${s.id}`, { options: { steps: 40 } }, "PATCH");
+  assert.ok((await ask()).etaMs > exact.etaMs * 3);
+  assert.equal((await s.call(`/api/draw/estimate?model=${s.id}&size=1x1`)).status, 400);
+  assert.equal((await s.call("/api/draw/estimate?model=zzz&size=512x512")).status, 404);
+});
+
+test("stima su formati nuovi: due misure insegnano quanto cresce il costo", () => {
+  const at = (pixels: number, stepMs: number) => ({ prepMs: 1000, stepMs, tailMs: 500, pixels });
+  assert.equal(expected([], 100), undefined);
+  assert.equal(expected([at(100, 10)], 400)!.stepMs, 40);
+  assert.ok(Math.abs(expected([at(100, 10), at(200, 30)], 400)!.stepMs - 30 * 2 ** Math.log2(3)) < 1e-6);
+  assert.equal(expected([at(100, 10), at(200, 90)], 400)!.stepMs, 360); // one odd measure cannot run away
+  assert.equal(totalMs(at(100, 10), 6), 1550);
+});
+
+test("cartella delle immagini: fissa o una volta sola, senza perdere né toccare altro", { skip }, async (t) => {
+  const s = await images(t), usual = s.q.gallery.dir, a = path.join(s.home, "a"), b = path.join(s.home, "b"), list = async () => (await s.call("/api/pictures")).json.items as { name: string; dir: string }[];
+  await fs.mkdir(a); await fs.mkdir(b);
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  await fs.writeFile(path.join(a, "vacanze.png"), png); await fs.writeFile(path.join(a, "altro.png"), png); await fs.writeFile(path.join(a, "altro.png.json"), "{}");
+  for (const bad of ["relativa", path.join(s.home, "manca"), "", 5]) assert.equal((await s.draw({ dir: bad })).status, 400, String(bad));
+  await s.draw({ dir: b }); await s.done();
+  await s.draw(); await s.done();
+  assert.deepEqual((await list()).map((p) => p.dir).sort(), [b, usual].sort()); // only that one
+  assert.equal((await s.call("/api/settings", { pictures: { dir: a } }, "PATCH")).status, 200);
+  await s.draw(); await s.done();
+  assert.equal((await s.call("/api/state")).json.pictures.dir, a);
+  const now = await list();
+  assert.deepEqual(now.map((p) => p.dir).sort(), [a, b, usual].sort());
+  assert.ok(!now.some((p) => ["vacanze.png", "altro.png"].includes(p.name))); // not made here
+  for (const n of ["vacanze.png", "altro.png"]) assert.ok((await s.call("/api/pictures/delete", { names: [n] })).status >= 400);
+  await fs.stat(path.join(a, "vacanze.png"));
+  assert.equal((await s.call("/api/pictures/delete", { names: [now.find((p) => p.dir === a)!.name] })).json.deleted, 1);
+  await fs.rm(a, { recursive: true }); // the disk is gone: the picture is kept in the usual folder, and the user is told
+  await s.draw(); await s.done();
+  const { drawn } = (await s.call("/api/state")).json;
+  assert.match(drawn.note, /non trovata.*L'immagine è in/);
+  assert.equal((await list()).find((p) => p.name === drawn.names[0])!.dir, usual);
+  assert.equal((await s.call("/api/settings", { pictures: { dir: null } }, "PATCH")).json.pictures.dir, usual);
+  assert.ok((await list()).some((p) => p.dir === b));
+  for (const bad of [{ dir: a }, {}, null, "x"]) assert.equal((await s.call("/api/settings", { pictures: bad }, "PATCH")).status, 400);
 });

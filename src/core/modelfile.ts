@@ -1,11 +1,16 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { FamilyReader, sizeProblem } from "./sizes.ts";
 
 export interface FileInfo {
   sizeBytes: number;
   architecture?: string;
   contextLength?: number;
   moe?: boolean;
+  /** Which image model it is, recognised by its weights; see sizes.ts. */
+  family?: string;
+  /** The picture size a .safetensors declares, as "1024x1024". */
+  resolution?: string;
   problem?: string;
 }
 
@@ -107,14 +112,17 @@ async function readGguf(file: string, size: number) {
         if (r.pos > size) return null;
       }
       let last = 0;
+      const reader = new FamilyReader();
       for (let i = 0; i < tensors; i++) {
-        await str(r, 0);
+        const name = await str(r, 96);
         let w = r.ready(4); if (w) await w;
         const dims = r.u32();
         if (dims > 8) throw new Error("descrizione dei tensori non valida");
         w = r.ready(8 * dims + 12); if (w) await w;
         let count = 1;
-        for (let d = 0; d < dims; d++) count *= r.u64();
+        const shape: number[] = [];
+        for (let d = 0; d < dims; d++) { const n = r.u64(); shape.push(n); count *= n; }
+        reader.see(name, shape);
         const block = BLOCK[r.u32()];
         // A type this version does not know still needs at least one byte.
         last = Math.max(last, r.u64() + (block ? Math.ceil(count / block[0]) * block[1] : Math.min(count, 1)));
@@ -123,8 +131,8 @@ async function readGguf(file: string, size: number) {
       const text = (k: string) => { const v = meta.get(k); return typeof v === "string" ? v : undefined; };
       const number = (k: string) => { const v = meta.get(k); return typeof v === "number" ? v : undefined; };
       const architecture = text("general.architecture");
-      const align = number("general.alignment") || 32;
-      return { dataEnd: last ? Math.ceil(r.pos / align) * align + last : r.pos, info: { architecture, contextLength: number(`${architecture}.context_length`), moe: (number(`${architecture}.expert_count`) ?? 0) > 0 } };
+      const align = number("general.alignment") || 32, family = reader.family(path.basename(file));
+      return { dataEnd: last ? Math.ceil(r.pos / align) * align + last : r.pos, info: { architecture, contextLength: number(`${architecture}.context_length`), moe: (number(`${architecture}.expert_count`) ?? 0) > 0, ...(family ? { family } : {}) } };
     } catch (e) { if (e instanceof Truncated) return null; throw e; }
   });
 }
@@ -210,6 +218,22 @@ async function basaltInfo(file: string, size: number): Promise<Pick<FileInfo, "c
   return info;
 }
 
+/** What a .safetensors says of itself: its weights by name, and the picture size when its maker wrote it. */
+async function safetensorsInfo(file: string, size: number): Promise<Pick<FileInfo, "family" | "resolution">> {
+  return open(file, async (f) => {
+    const n = Buffer.alloc(8);
+    if ((await f.read(n, 0, 8, 0)).bytesRead < 8) return {};
+    const length = Number(n.readBigUInt64LE());
+    if (length < 2 || length > size - 8 || length > 32 << 20) return {};
+    const b = Buffer.alloc(length);
+    await f.read(b, 0, length, 8);
+    const { __metadata__: meta, ...tensors } = JSON.parse(b.toString("utf8")), reader = new FamilyReader();
+    for (const [name, t] of Object.entries<any>(tensors)) if (Array.isArray(t?.shape)) reader.see(name, [...t.shape].reverse());
+    const said = String(meta?.["modelspec.resolution"] ?? "");
+    return { family: reader.family(path.basename(file)), resolution: sizeProblem(said) ? undefined : said };
+  });
+}
+
 const SHARD = /-(\d{5})-of-(\d{5})\.gguf$/i;
 
 export async function inspect(file: string): Promise<FileInfo> {
@@ -251,6 +275,7 @@ export async function inspect(file: string): Promise<FileInfo> {
       }
       return info;
     }
+    if (ext === ".safetensors") return { sizeBytes: size, ...(await once(file, stamp, () => safetensorsInfo(file, size)).catch(() => ({}))) };
     if (ext === ".json") {
       if (size > 16 << 20) return { sizeBytes: size, problem: "File di configurazione troppo grande." };
       try { JSON.parse(await fs.readFile(file, "utf8")); } catch { return { sizeBytes: size, problem: "File corrotto: JSON non valido." }; }

@@ -1,12 +1,16 @@
 import type { Picture } from "../core/gallery.ts";
-import { SIZES } from "./sizes.ts";
-import { $, button, call, esc, n, put, state, time, toast, bridge } from "./app.ts";
+import { grouped, listed, type ModelSizes, pixels, ratio, sides, sizeProblem } from "../core/sizes.ts";
+import type { Estimate } from "../core/draw.ts";
+import type { Model } from "../core/types.ts";
+import { $, apply, button, call, esc, n, put, state, time, toast, bridge } from "./app.ts";
 
 let items: Picture[] = [], loadedVersion = -1, loading = false;
 /** Chosen pictures, by name. */
 const chosen = new Set<string>();
 let anchor: string | null = null, seenResult = 0, open: string | null = null;
 const draft: Record<string, string> = {};
+/** A folder for the next picture only. */
+let once: string | null = null;
 
 const src = (name: string) => `/api/pictures/${encodeURIComponent(name)}`;
 const when = (ms: number) => new Date(ms).toLocaleString("it-IT", { dateStyle: "medium", timeStyle: "short" });
@@ -29,8 +33,9 @@ async function reload() {
 export function images() {
   const list = state!.models.filter((m) => m.kind === "image"), d = state!.drawing;
   put("view", `<h2>Immagini</h2><form id="draw"><div class="form"><label>Modello<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>
-  <label>Formato<select name="size">${SIZES.map(([g, list]) => `<optgroup label="${g}">${list.map(([s, r]) => `<option value="${s}">${s.replace("x", " × ")} <span class="dim">&nbsp;${r}</span></option>`).join("")}</optgroup>`).join("")}</select></label><label class="wide">Descrizione<textarea name="prompt" rows="4" required></textarea></label></div>
-  <div class="row"><button class="primary" id="drawButton" data-key="draw">Genera</button>${button("editImage", "", "Opzioni", "quiet")}<span class="dim small">Il modello di testo viene scaricato e torna al messaggio successivo.</span></div></form>
+  <label>Formato<select name="size"></select></label><label class="wide">Descrizione<textarea name="prompt" rows="4" required></textarea></label></div>
+  <div class="row"><button class="primary" id="drawButton" data-key="draw">Genera</button>${button("sizes", "", "Formati", "quiet")}${button("editImage", "", "Opzioni", "quiet")}<span class="grow"></span><span class="dim" id="expected" role="status"></span></div>
+  <div class="row folder"><span class="dim small clip" id="folder"></span>${button("folder", "", "Cambia", "quiet")}</div><p class="dim small">Il modello di testo viene scaricato e torna al messaggio successivo.</p></form>
   <div id="drawing" hidden><div class="row"><span class="grow" id="drawPhase"></span>${button("cancelDraw", "", "Annulla")}</div><div class="load" id="drawBar" role="progressbar" aria-label="Generazione dell'immagine" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="row loadinfo"><strong class="grow" id="drawPercent"></strong><span class="dim" id="drawEta"></span></div></div>
   <div class="row" id="galleryBar"></div><div class="gallery" id="gallery"></div>`);
   const form = document.getElementById("draw") as HTMLFormElement | null;
@@ -40,9 +45,13 @@ export function images() {
     for (const el of form.querySelectorAll<HTMLSelectElement | HTMLTextAreaElement>("[name]")) {
       if (draft[el.name] !== undefined) el.value = draft[el.name]!;
       if (el instanceof HTMLSelectElement && el.selectedIndex < 0) el.selectedIndex = 0; // that model is gone
-      el.oninput = () => { draft[el.name] = el.value; };
+      el.oninput = () => { draft[el.name] = el.value; if (el.name === "model") fillSizes(form); void expect(form); };
     }
   }
+  fillSizes(form);
+  void expect(form);
+  $("folder").textContent = once ? `Solo la prossima immagine va in ${once}` : `Salvo in ${state!.pictures.dir}`;
+  $("folder").title = once ?? state!.pictures.dir;
   $<HTMLButtonElement>("drawButton").disabled = d !== null;
   $("drawing").hidden = d === null;
   if (d) {
@@ -59,18 +68,107 @@ export function images() {
   gallery();
 }
 
+const chosenModel = (form: HTMLFormElement): Model | undefined => state!.models.find((m) => m.id === (form.elements.namedItem("model") as HTMLSelectElement).value);
+const written = (s: string) => s.replace("x", " × ");
+
+/** The sizes of the chosen model. What was picked last stays, or the closest to it that this model shows. */
+function fillSizes(form: HTMLFormElement) {
+  const el = form.elements.namedItem("size") as HTMLSelectElement, shown = chosenModel(form)?.sizes?.shown ?? [], key = shown.join();
+  if (el.dataset.of === key || el.matches(":open")) return;
+  el.dataset.of = key;
+  el.innerHTML = grouped(shown).map(([g, list]) => `<optgroup label="${g}">${list.map((s) => `<option value="${s}">${written(s)} <span class="dim">&nbsp;${ratio(s)}</span></option>`).join("")}</optgroup>`).join("");
+  const want = draft.size ?? "1024x1024", [w, h] = sides(want), far = (s: string) => Math.abs(Math.log(pixels(s) / pixels(want))) + 3 * Math.abs(Math.log(sides(s)[0] / sides(s)[1] / (w / h)));
+  if (shown.length) el.value = shown.includes(want) ? want : shown.reduce((a, b) => (far(b) < far(a) ? b : a));
+}
+
+let asked = "";
+/** How long the picture would take, before starting it. */
+async function expect(form: HTMLFormElement) {
+  const m = chosenModel(form), size = (form.elements.namedItem("size") as HTMLSelectElement).value, e = state!.engine, out = $("expected");
+  out.hidden = state!.drawing !== null;
+  const key = [m?.id, size, m?.options.steps, m?.options.cfg, e.status, e.model, state!.drawn?.id, form.isConnected].join("|");
+  if (!m || !size || state!.drawing || (key === asked && out.textContent)) return;
+  asked = key;
+  const r: Estimate | null = await call("GET", `/api/draw/estimate?${new URLSearchParams({ model: m.id, size })}`).catch(() => null);
+  if (asked !== key) return; // something else was picked meanwhile
+  const el = document.getElementById("expected");
+  if (el) el.textContent = !r ? "" : r.etaMs === null ? "Durata: la saprò dopo la prima immagine" : `Circa ${time(r.etaMs)}${r.exact ? "" : ", stimati da altri formati"}${r.cold ? ", avvio compreso" : ""}`;
+}
+
+/** Where pictures go: from now on, or just the next one. */
+function chooseFolder() {
+  const d = $<HTMLDialogElement>("dialog"), p = state!.pictures;
+  d.onclose = null;
+  d.innerHTML = `<form><h1>Dove salvare le immagini</h1><label style="margin:16px 0 0">Cartella<input name="dir" value="${esc(once ?? p.dir)}" spellcheck="false"></label>${bridge ? `<p>${button("", "", "Sfoglia")}</p>` : ""}
+  <div class="choices"><label class="row"><input type="radio" name="when" value="once" ${once ? "checked" : ""}>Solo la prossima immagine</label><label class="row"><input type="radio" name="when" value="always" ${once ? "" : "checked"}>Da ora in poi</label></div>
+  <p class="dim small">Accanto a ogni immagine resta un piccolo file con descrizione e impostazioni. La galleria mostra anche le immagini delle altre cartelle.</p>
+  <p class="bad" id="formError" role="alert"></p><div class="row"><button class="primary">Salva</button><button type="button" data-act="close">Annulla</button><span class="grow"></span>${once || p.dir !== p.usual ? `<button type="button" class="quiet" id="usual">Torna alla solita</button>` : ""}</div></form>`;
+  const form = d.querySelector("form")!, input = form.querySelector<HTMLInputElement>("[name=dir]")!, browse = form.querySelector<HTMLButtonElement>("[data-act='']");
+  if (browse) { delete browse.dataset.act; browse.onclick = async () => { const f = await bridge!.pick("folder"); if (f) input.value = f; }; }
+  const save = async (dir: string | null) => {
+    try {
+      if (dir !== null && new FormData(form).get("when") === "once") { await call("GET", `/api/folder?${new URLSearchParams({ path: dir })}`); once = dir; d.close(); images(); return; }
+      apply(await call("PATCH", "/api/settings", { pictures: { dir } }));
+      once = null; d.close(); images();
+    } catch (e) { $("formError").textContent = (e as Error).message; }
+  };
+  form.onsubmit = (ev) => { ev.preventDefault(); void save(input.value.trim()); };
+  const usual = document.getElementById("usual");
+  if (usual) usual.onclick = () => void save(null);
+  d.showModal();
+}
+
+const origin = (s: ModelSizes) => (s.known ? `Riconosciuto come ${esc(s.known)}. I formati segnati come consigliati vengono da <a href="${esc(s.source)}" target="_blank" rel="noreferrer">chi lo produce</a>.`
+  : s.source ? "I formati segnati come consigliati vengono da quello che il file dichiara." : "Non so quali formati preferisca questo modello: qui trovi quelli più comuni.");
+
+/** Which sizes a model shows, and the ones added by hand. */
+function chooseSizes() {
+  const m = chosenModel($<HTMLFormElement>("draw")), s = m?.sizes, d = $<HTMLDialogElement>("dialog");
+  if (!m || !s) return;
+  const rows = new Set(listed(s)), on = new Set(s.shown), common = new Set(listed({ ...s, added: [] }));
+  d.onclose = null;
+  d.innerHTML = `<form><h1>Formati di ${esc(m.name)}</h1><p class="dim small">${origin(s)}</p><div id="sizeRows"></div>
+  <div class="row custom"><input id="sizeW" type="number" min="64" max="4096" step="${s.step}" placeholder="Larghezza" aria-label="Larghezza"><span>×</span><input id="sizeH" type="number" min="64" max="4096" step="${s.step}" placeholder="Altezza" aria-label="Altezza"><button type="button" id="sizeAdd">Aggiungi</button><span class="dim small">Multipli di ${s.step}, fino a 4096.</span></div>
+  <p class="bad" id="formError" role="alert"></p><div class="row"><button class="primary">Salva</button><button type="button" data-act="close">Annulla</button><span class="grow"></span><button type="button" class="quiet" id="sizeReset">Ripristina</button></div></form>`;
+  const form = d.querySelector("form")!, w = $<HTMLInputElement>("sizeW"), h = $<HTMLInputElement>("sizeH"), error = (text: string) => { $("formError").textContent = text; };
+  form.noValidate = true; // the message says more than the browser's
+  const paint = () => {
+    $("sizeRows").innerHTML = grouped([...rows]).map(([g, list]) => `<fieldset><legend>${g}</legend><div class="sizes">${list.map((x) => `<div class="row"><label class="row grow"><input type="checkbox" value="${x}" ${on.has(x) ? "checked" : ""}><span>${written(x)} <span class="dim small">${ratio(x)}${(s.known || s.source) && s.native.includes(x) ? " · consigliato" : ""}</span></span></label>${common.has(x) ? "" : `<button type="button" class="quiet" data-drop="${x}" aria-label="Elimina ${written(x)}">Elimina</button>`}</div>`).join("")}</div></fieldset>`).join("");
+  };
+  paint();
+  form.onchange = (ev) => { const t = ev.target as HTMLInputElement; if (t.type === "checkbox") { if (t.checked) on.add(t.value); else on.delete(t.value); error(""); } };
+  form.onclick = (ev) => { const x = (ev.target as HTMLElement).dataset.drop; if (x) { rows.delete(x); on.delete(x); paint(); } };
+  const add = () => {
+    const x = `${Number(w.value)}x${Number(h.value)}`, why = !w.value || !h.value ? "Scrivi larghezza e altezza." : sizeProblem(x, s.step);
+    if (why) return error(why);
+    rows.add(x); on.add(x); error(""); w.value = h.value = ""; paint(); w.focus();
+    form.querySelector(`input[value="${x}"]`)?.scrollIntoView({ block: "nearest" });
+  };
+  $("sizeAdd").onclick = add;
+  for (const el of [w, h]) el.onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); add(); } };
+  $("sizeReset").onclick = () => { on.clear(); for (const x of s.native) on.add(x); for (const x of rows) if (!common.has(x)) rows.delete(x); paint(); error(""); };
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (w.value || h.value) return add(); // typed but not yet added
+    if (!on.size) return error("Lascia almeno un formato.");
+    try { apply(await call("PATCH", `/api/models/${encodeURIComponent(m.id)}`, { sizes: { added: [...on].filter((x) => !s.native.includes(x)), hidden: s.native.filter((x) => !on.has(x)) } })); d.close(); }
+    catch (e) { error((e as Error).message); }
+  };
+  if (!d.open) d.showModal();
+}
+
 /** Tell the user how the last picture went, on whatever page they are. */
 export function results() {
   const r = state!.drawn;
   if (!r || r.id === seenResult) return;
   const first = seenResult === 0 && !state!.drawing && r.names.length > 0; // made before this window opened
   seenResult = r.id;
-  if (r.error) toast(r.error); else if (r.names.length && !first) toast("Immagine pronta, salvata nella galleria.");
+  if (r.error) toast(r.error); else if (r.note) toast(r.note); else if (r.names.length && !first) toast("Immagine pronta, salvata nella galleria.");
 }
 
 function gallery() {
   const bin = state!.pictures.trash;
-  put("galleryBar", items.length ? `<h2 class="grow">Galleria <span class="dim">${items.length}</span></h2>${chosen.size ? `<span class="dim">${chosen.size} ${chosen.size === 1 ? "selezionata" : "selezionate"}</span>${button("pickNone", "", "Deseleziona", "quiet")}${button("deletePictures", "", bin ? "Sposta nel cestino" : "Elimina")}` : ""}${chosen.size < items.length ? button("pickAll", "", "Seleziona tutte", "quiet") : ""}` : `<p class="dim">Le immagini che generi restano qui, salvate in ${esc(state!.pictures.dir)}.</p>`);
+  put("galleryBar", items.length ? `<h2 class="grow">Galleria <span class="dim">${items.length}</span></h2>${chosen.size ? `<span class="dim">${chosen.size} ${chosen.size === 1 ? "selezionata" : "selezionate"}</span>${button("pickNone", "", "Deseleziona", "quiet")}${button("deletePictures", "", bin ? "Sposta nel cestino" : "Elimina")}` : ""}${chosen.size < items.length ? button("pickAll", "", "Seleziona tutte", "quiet") : ""}` : `<p class="dim">Le immagini che generi restano qui.</p>`);
   const el = $("gallery"), old = new Map([...el.children].map((c) => [(c as HTMLElement).dataset.name!, c as HTMLElement]));
   const next = items.map((p) => old.get(p.name) ?? tile(p));
   if (next.length !== el.children.length || next.some((c, i) => c !== el.children[i])) el.replaceChildren(...next); // tiles are kept: nothing is decoded twice
@@ -114,7 +212,7 @@ function show(name: string) {
   if (!p) return close();
   open = name;
   const v = viewer(), i = p.info;
-  const facts = [i.model_name, i.width && i.height ? `${i.width}×${i.height}` : "", i.steps ? `${i.steps} passi` : "", i.seed !== undefined ? `seed ${i.seed}` : "", i.elapsed_s ? `${n(i.elapsed_s, 1)} s` : "", when(p.created)].filter(Boolean).map(esc).join(" · ");
+  const facts = [i.model_name, i.width && i.height ? `${i.width}×${i.height}` : "", i.steps ? `${i.steps} passi` : "", i.seed !== undefined ? `seed ${i.seed}` : "", i.elapsed_s ? `${n(i.elapsed_s, 1)} s` : "", when(p.created), p.dir === state!.pictures.usual ? "" : p.dir].filter(Boolean).map(esc).join(" · ");
   v.innerHTML = `<div class="stage"><img src="${esc(src(name))}" alt="${esc(i.prompt ?? name)}" title="Clic per la grandezza reale"></div>
   <div class="caption"><p class="prompt">${esc(i.prompt ?? name)}</p><p class="dim small">${facts}</p>
   <div class="row">${button("step", "-1", "Precedente", "", at === 0 ? "disabled" : "")}${button("step", "1", "Successiva", "", at === items.length - 1 ? "disabled" : "")}<span class="dim small grow">${at + 1} di ${items.length}</span>${i.prompt ? button("reuse", "", "Riusa descrizione", "quiet") : ""}${bridge ? button("reveal", "", "Mostra nella cartella", "quiet") : `<a class="button" href="${esc(src(name))}" download="${esc(name)}">Salva copia</a>`}${button("deleteOpen", "", "Elimina", "quiet")}${button("closeViewer", "", "Chiudi", "primary")}</div></div>`;
@@ -129,6 +227,7 @@ async function removeOpen() {
 }
 
 export const imageActions: Record<string, (arg: string) => unknown> = {
+  sizes: chooseSizes, folder: chooseFolder,
   cancelDraw: () => call("POST", "/api/draw/cancel"),
   pickAll: () => { for (const p of items) chosen.add(p.name); gallery(); },
   pickNone: () => { chosen.clear(); gallery(); },
@@ -140,14 +239,15 @@ export const imageActions: Record<string, (arg: string) => unknown> = {
   reuse: () => {
     const i = items.find((p) => p.name === open)!.info, form = $<HTMLFormElement>("draw");
     const set = (name: string, value: string) => { const el = form.elements.namedItem(name) as HTMLSelectElement | HTMLTextAreaElement, before = el.value; el.value = value; if (el.value !== value) el.value = before; draft[name] = el.value; };
-    set("prompt", i.prompt ?? ""); set("size", `${i.width}x${i.height}`); set("model", i.model ?? "");
+    set("prompt", i.prompt ?? ""); set("model", i.model ?? ""); fillSizes(form); set("size", `${i.width}x${i.height}`);
     close();
     form.querySelector("textarea")!.focus();
   },
 };
 
 export async function draw(form: HTMLFormElement) {
-  await call("POST", "/api/draw", Object.fromEntries(new FormData(form)));
+  await call("POST", "/api/draw", { ...Object.fromEntries(new FormData(form)), ...(once ? { dir: once } : {}) });
+  once = null;
 }
 
 document.addEventListener("keydown", (ev) => {

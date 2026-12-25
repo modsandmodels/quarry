@@ -79,10 +79,18 @@ Loading is not needed before chatting: a request loads the model it names. If yo
 ## Images
 
 \`\`\`sh
-curl -s -X POST ${api}/api/draw -H 'Content-Type: application/json' -d '{"model":"ID","prompt":"...","size":"1024x1024"}'   # optional: seed, negative_prompt. Sides up to 4096, best as multiples of 32
+curl -s -X POST ${api}/api/draw -H 'Content-Type: application/json' -d '{"model":"ID","prompt":"...","size":"1024x1024"}'   # optional: seed, negative_prompt, dir (a folder for this picture only). Sides up to 4096, multiples of the model's sizes.step
 curl -s ${api}/api/state   # "drawing" is the one under way, "drawn" the last result with its file names
 curl -s ${api}/api/pictures
 \`\`\`
+
+Each image model has \`sizes\` in the state: \`known\` (the model Quarry recognised, or null), \`source\` (where its sizes come from), \`native\` (the sizes it is made for; common ones when nothing is known), \`shown\` (the menu in the window). Prefer a size from \`native\`. To change the menu send both lists: \`added\` holds sizes outside \`native\`, \`hidden\` those of \`native\` to leave out; \`null\` goes back to the start.
+
+\`\`\`sh
+curl -s -X PATCH ${api}/api/models/ID -H 'Content-Type: application/json' -d '{"sizes":{"added":["1600x640"],"hidden":["4096x4096"]}}'
+\`\`\`
+
+\`GET /api/draw/estimate?model=ID&size=1024x1024\` says how long a picture would take. When \`sizes.cfg\` is a number the model works with that CFG only, and Quarry uses it whatever the options say.
 
 Pictures are kept in \`pictures.dir\`. \`POST /api/draw/cancel\` stops the current one.
 
@@ -98,6 +106,7 @@ Pictures are kept in \`pictures.dir\`. \`POST /api/draw/cancel\` stops the curre
 | \`autostart\` | Start with the computer. \`null\` in the state means not available. |
 | \`port\` | From the next start. |
 | \`agents\` | \`{"opencode":{"on":true,"except":["ID"]}}\`. Which models OpenCode, \`dsh\` and \`pi\` see: all, minus those in \`except\`. Quarry writes only its own provider in their configuration. |
+| \`pictures\` | \`{"dir":"/full/path"}\`: where new pictures go. \`null\` is the usual folder. |
 | \`agentGuide\` | Keeps this guide installed. The window does not show it. |
 
 ## Backends and their options
