@@ -198,8 +198,8 @@ export function keepKnown(files: Iterable<string>): void {
 }
 
 /** A .basalt pack keeps its GGUF metadata as JSON in the "meta" section (64-byte header, then 128-byte section entries). */
-async function basaltInfo(file: string, size: number): Promise<Pick<FileInfo, "contextLength" | "moe">> {
-  const b = await head(file, 65536), info: Pick<FileInfo, "contextLength" | "moe"> = {};
+async function basaltInfo(file: string, size: number): Promise<Pick<FileInfo, "architecture" | "contextLength" | "moe">> {
+  const b = await head(file, 65536), info: Pick<FileInfo, "architecture" | "contextLength" | "moe"> = {};
   for (let i = 0, at = 64; i < b.readUInt32LE(12) && at + 128 <= b.length; i++, at += 128) {
     if (b.toString("latin1", at, at + 5) !== "meta\0") continue;
     const from = Number(b.readBigUInt64LE(at + 64)), end = from + Number(b.readBigUInt64LE(at + 72)), json = new JsonNumbers("gguf_kv");
@@ -211,6 +211,7 @@ async function basaltInfo(file: string, size: number): Promise<Pick<FileInfo, "c
     });
     if (!json.done) break; // cut short: nothing in it can be trusted
     info.contextLength = find(".context_length");
+    info.architecture = Object.keys(json.found).find((k) => k.endsWith(".context_length"))?.split(".")[0];
     const experts = find(".expert_count");
     if (experts !== undefined) info.moe = experts > 0;
     break;
@@ -278,7 +279,8 @@ export async function inspect(file: string): Promise<FileInfo> {
     if (ext === ".safetensors") return { sizeBytes: size, ...(await once(file, stamp, () => safetensorsInfo(file, size)).catch(() => ({}))) };
     if (ext === ".json") {
       if (size > 16 << 20) return { sizeBytes: size, problem: "File di configurazione troppo grande." };
-      try { JSON.parse(await fs.readFile(file, "utf8")); } catch { return { sizeBytes: size, problem: "File corrotto: JSON non valido." }; }
+      // A Strata model names the engine that runs it.
+      try { const exe = JSON.parse(await fs.readFile(file, "utf8"))?.exe; if (typeof exe === "string") return { sizeBytes: size, architecture: exe.split(/[\\/]/).pop() }; } catch { return { sizeBytes: size, problem: "File corrotto: JSON non valido." }; }
     }
     return { sizeBytes: size };
   } catch (e) {

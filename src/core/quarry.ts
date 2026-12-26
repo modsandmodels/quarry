@@ -186,7 +186,7 @@ export class Quarry {
     if (b?.id === "llama.cpp") vision = Boolean(options.mmproj || (await findProjector(m.path)));
     return {
       id: m.id, path: m.path, name: m.name ?? path.basename(m.path).replace(/(-00001-of-\d+)?\.\w+$/, ""), backend: b?.id ?? m.backend ?? "",
-      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, moe: info.moe, vision, ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
+      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, moe: info.moe, vision, ...(info.architecture && b?.single?.test(info.architecture) ? { single: true } : {}), ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
       problem: info.problem ?? (b ? undefined : "Nessun backend legge questo formato."),
     };
   }
@@ -204,6 +204,7 @@ export class Quarry {
     const model = { ...known, sizeBytes, options: { ...known.options } };
     if (backend.id === "llama.cpp" && !model.options.mmproj) model.options.mmproj = (await findProjector(model.path)) ?? "";
     if ("context" in model.options) model.options.context = contextOf(model);
+    if (model.single) model.options.parallel = backend.options.find((o) => o.key === "parallel")!.default; // the engine would refuse to start
     const binary = det.path;
     const launch = (port: number) => backend.launch({ binary, model, port, options: model.options });
     launch(1); // malformed options fail here, before the running model is stopped

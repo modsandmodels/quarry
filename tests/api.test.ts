@@ -111,8 +111,22 @@ test("ogni backend integrato avvia con le proprie opzioni predefinite", () => {
   }
   // Kept minimal on purpose: context and KV in view, the rest under "Avanzate".
   const shown = (id: string) => builtin.find((b) => b.id === id)!.options.filter((o) => o.basic).map((o) => o.key);
-  assert.deepEqual([shown("basalt"), shown("llama.cpp"), shown("strata")], [["context", "kv"], ["context", "kv"], []]);
+  assert.deepEqual([shown("basalt"), shown("llama.cpp"), shown("strata")], [["context", "kv", "parallel"], ["context", "kv", "parallel"], ["parallel"]]);
   assert.deepEqual(splitArgs(`a "b c" 'd e' ""`), ["a", "b c", "d e", ""]);
+});
+
+test("richieste insieme: niente argomenti se non richieste, contesto intero per ognuna", () => {
+  const args = (id: string, n?: number) => {
+    const b = builtin.find((x) => x.id === id)!, options = { ...Object.fromEntries(b.options.map((o) => [o.key, o.default])), ...(n === undefined ? {} : { parallel: n }) };
+    return b.launch({ binary: "/b", port: 1, options, model: { id: "i", name: "n", path: "/m", backend: id, kind: "text", options, sizeBytes: 1 } }).args.join(" ");
+  };
+  for (const id of ["basalt", "llama.cpp", "strata"]) assert.doesNotMatch(args(id), /parallel|max-running|unified/, id);
+  assert.match(args("basalt", 4), /--max-running 4/);
+  assert.match(args("llama.cpp", 4), /--parallel 4 --kv-unified/);
+  assert.match(args("llama.cpp", 1), /--parallel 1(?! --kv-unified)/);
+  assert.match(args("strata", 4), /--parallel 4/);
+  const single = (id: string, a: string) => builtin.find((b) => b.id === id)!.single?.test(a) ?? false;
+  assert.deepEqual([single("basalt", "glm5-next"), single("basalt", "ernie55"), single("basalt", "mistral5"), single("strata", "strata-ling32.exe"), single("strata", "strata")], [true, true, false, true, false]);
 });
 
 test("una richiesta durante l'avvio aspetta l'elenco dei modelli", async (t) => {

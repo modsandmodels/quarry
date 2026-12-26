@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Backend } from "../types.ts";
 import { num, sleep, splitArgs } from "../util.ts";
-import { CONTEXT, EXTRA, findBinary, healthStatus } from "./shared.ts";
+import { CONTEXT, EXTRA, findBinary, healthStatus, parallel } from "./shared.ts";
 
 /** The main model's progress from one /models/sse line. The small models after it count as the last steps. */
 export function loadEvent(line: string): number | null {
@@ -23,6 +23,7 @@ export const llamacpp: Backend = {
   options: [
     CONTEXT,
     { key: "kv", label: "KV", type: "select", default: "auto", choices: ["auto", "f16", "q8_0", "q4_0"], basic: true },
+    parallel(0, "0 lascia decidere a llama.cpp. Ognuna può usare tutto il contesto, ma lo spazio è in comune: se finisce, qualcuna aspetta."),
     { key: "gpuLayers", label: "Layer su GPU", type: "text", default: "auto", help: "auto, all oppure un numero." },
     { key: "cpuMoe", label: "Layer MoE su CPU", type: "number", default: 0, min: 0, max: 999 },
     { key: "threads", label: "Thread CPU", type: "number", default: 0, min: 0, max: 1024, help: "0 lascia decidere a llama.cpp." },
@@ -34,6 +35,8 @@ export const llamacpp: Backend = {
   launch({ binary, model, port, options: o }) {
     const args = ["--model", model.path, "--alias", model.id, "--host", "127.0.0.1", "--port", String(port), "--gpu-layers", String(o.gpuLayers)];
     if (Number(o.context) > 0) args.push("--ctx-size", String(o.context));
+    // Without a shared cache llama.cpp cuts the context in N parts, and clients were told the whole of it.
+    if (Number(o.parallel) > 0) args.push("--parallel", String(o.parallel), ...(Number(o.parallel) > 1 ? ["--kv-unified"] : []));
     if (o.kv !== "auto") args.push("--cache-type-k", String(o.kv), "--cache-type-v", String(o.kv));
     if (Number(o.cpuMoe) > 0) args.push("--n-cpu-moe", String(o.cpuMoe));
     if (Number(o.threads) > 0) args.push("--threads", String(o.threads));

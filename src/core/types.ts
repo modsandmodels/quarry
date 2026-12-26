@@ -30,6 +30,8 @@ export interface Model {
   /** true/false when the file says so, undefined when unknown. */
   moe?: boolean;
   vision?: boolean;
+  /** The engine answers one request at a time with this model, whatever it is asked. */
+  single?: boolean;
   /** Picture sizes, for image models. */
   sizes?: ModelSizes;
   /** Why the model cannot be loaded, in words for the user. */
@@ -103,6 +105,8 @@ export interface Backend {
   metrics: MetricName[];
   /** The engine can run a model larger than free memory (it reads the rest from disk). */
   overflowsToDisk: boolean;
+  /** Models, by architecture, that the engine only runs one request at a time. */
+  single?: RegExp;
   accepts(path: string): boolean;
   detect(configuredPath?: string): Promise<Detection>;
   launch(ctx: LaunchContext): Launch;

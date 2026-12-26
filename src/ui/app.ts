@@ -86,10 +86,10 @@ function hero() {
   if (e.status === "error") return put("hero", `<div class="row"><div class="grow"><h1>${name} non è attivo</h1><p class="bad">${esc(e.error)}</p></div><div class="actions">${button("tab", "activity", "Vedi il log")}${m ? button("load", m.id, "Riprova", "primary") : ""}</div></div>`);
   const x = s.metrics, busy = e.inFlight > 0;
   const live = x.live?.busy && x.live.decodeTps !== null ? x.live.decodeTps : null;
-  put("hero", `<div class="row"><div class="grow"><h1>${name}</h1><p class="dim"><span class="ok">●</span> ${busy ? "Sta rispondendo" : "Pronto"} · ${esc(b?.name)}${e.waiting ? ` · ${e.waiting} in attesa` : ""}</p>${e.warning ? `<p class="warn">${esc(e.warning)}</p>` : ""}</div>${button("unload", "", "Scarica")}</div>
+  put("hero", `<div class="row"><div class="grow"><h1>${name}</h1><p class="dim"><span class="ok">●</span> ${busy ? "Sta rispondendo" : "Pronto"}${e.inFlight > 1 ? ` · ${e.inFlight} richieste aperte` : ""} · ${esc(b?.name)}${e.waiting ? ` · ${e.waiting} in attesa` : ""}</p>${e.warning ? `<p class="warn">${esc(e.warning)}</p>` : ""}</div>${button("unload", "", "Scarica")}</div>
   <dl class="stats">
     ${stat("Prompt", "promptTps", x.promptTps, (v) => `${n(v)} <small>tok/s</small>`)}
-    ${stat(live === null ? "Decode" : "Decode ora", "decodeTps", live ?? x.decodeTps, (v) => `${n(v, v < 20 ? 1 : 0)} <small>tok/s</small>`)}
+    ${stat(live === null ? "Decode" : e.inFlight > 1 ? "Decode, tutte insieme" : "Decode ora", "decodeTps", live ?? x.decodeTps, (v) => `${n(v, v < 20 ? 1 : 0)} <small>tok/s</small>`)}
     ${stat("Expert hit", "expertHit", x.expertHit, (v) => `${n(v * 100, 1)}%`)}
     ${stat("Draft accettati", "draftAccepted", x.draftAccepted, (v) => `${n(v * 100)}%`)}
     ${stat("Memoria del motore", null, s.system.engine?.ramMiB ?? s.system.engine?.vramMiB ?? null, (v) => `${gib(v)} <small>GiB ${s.system.engine?.ramMiB == null ? "VRAM" : "RAM"}</small>`)}
@@ -184,8 +184,8 @@ function edit(id: string) {
   const m = state!.models.find((x) => x.id === id);
   if (!m) return;
   const d = $<HTMLDialogElement>("dialog"), b = backendOf(m.backend);
-  // Some models work with one CFG only: nothing to choose there.
-  const options = (b?.options ?? []).filter((o) => o.key !== "cfg" || m.sizes?.cfg == null), basic = options.filter((o) => o.basic);
+  // Some models work with one CFG only, or answer one request at a time: nothing to choose there.
+  const options = (b?.options ?? []).filter((o) => o.key !== "cfg" || m.sizes?.cfg == null).filter((o) => o.key !== "parallel" || !m.single), basic = options.filter((o) => o.basic);
   const choices = state!.backends, shown = options;
   d.onclose = null;
   d.innerHTML = `<form><h1>${esc(m.name)}</h1><p class="dim small" style="overflow-wrap:anywhere">${esc(m.path)}</p>${basic.length ? `<div class="form">${basic.map((o) => field(o, m)).join("")}</div>` : ""}

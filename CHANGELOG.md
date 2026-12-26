@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.9.0 - 2026-12-26
+
+- "Richieste insieme" in a model's options: how many requests the engine answers at once, for agents that work side by side. Left as it is, every engine starts as before. It is not shown for models that Basalt or Strata only run one request at a time.
+- On Basalt and llama.cpp each request can use the whole context, out of one shared space. On Strata each has its own.
+- With several requests open, the window says how many, and the decode speed is the total the engine reports. Open requests include those the engine has not started yet.
+
 ## 1.8.0 - 2026-12-25
 
 - "Veloce" beside an edit: the model reads a smaller copy of the picture, and takes about half the time on large ones. Fine detail can change, so it is off until asked for.

@@ -6,6 +6,9 @@ import { getJson, isExecutable, isWindows, num, run, which } from "../util.ts";
 export const exe = (name: string) => (isWindows ? `${name}.exe` : name);
 
 export const CONTEXT: OptionSpec = { key: "context", label: "Contesto", type: "number", default: 0, min: 0, max: 4_194_304, basic: true };
+/** Requests answered together. `none` is the value that adds no argument, so the engine starts as it always did. */
+export const parallel = (none: 0 | 1, help: string): OptionSpec =>
+  ({ key: "parallel", label: "Richieste insieme", type: "number", default: none, min: none, max: 64, basic: true, help });
 export const EXTRA: OptionSpec = { key: "extraArgs", label: "Argomenti extra", type: "text", default: "", help: "Aggiunti alla riga di comando del motore." };
 
 /** Find an executable: the configured path (file or folder), then PATH. */

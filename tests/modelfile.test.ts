@@ -36,7 +36,7 @@ test("Basalt: intestazione e dimensione dichiarata", async (t) => {
   const meta = Buffer.from('{"gguf_kv":{"q.context_length":8192,"q.expert_count":4}}'), section = Buffer.alloc(128);
   section.write("meta"); section.writeBigUInt64LE(192n, 64); section.writeBigUInt64LE(BigInt(meta.length), 72);
   await fs.writeFile(f, Buffer.concat([head(192 + meta.length), Buffer.alloc(40), section, meta]));
-  assert.deepEqual(await inspect(f), { sizeBytes: 192 + meta.length, contextLength: 8192, moe: true });
+  assert.deepEqual(await inspect(f), { sizeBytes: 192 + meta.length, architecture: "q", contextLength: 8192, moe: true });
   await fs.writeFile(f, head(9999)); assert.match((await inspect(f)).problem!, /incompleto/);
   await fs.writeFile(f, "x"); assert.match((await inspect(f)).problem!, /corrotto/);
 });

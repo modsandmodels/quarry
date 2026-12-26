@@ -64,7 +64,7 @@ curl -s -X PATCH ${api}/api/models/ID -H 'Content-Type: application/json' -d '{"
 curl -s -X DELETE ${api}/api/models/ID -H 'Content-Type: application/json' -d '{}'   # leaves the list; the file stays
 \`\`\`
 
-Send only the options that change. \`"backend"\` moves the model to another backend and resets its options. Context and KV cache cost memory: if a load fails for lack of memory, lower the context first, then use a smaller KV type.
+Send only the options that change. \`"backend"\` moves the model to another backend and resets its options. Context and KV cache cost memory: if a load fails for lack of memory, lower the context first, then use a smaller KV type. \`parallel\` is how many requests run together, for agents that work side by side; the others wait. Models with \`"single": true\` take one at a time whatever it says.
 
 ## Load, unload, try
 
