@@ -106,7 +106,8 @@ test("ogni backend integrato avvia con le proprie opzioni predefinite", () => {
   for (const b of builtin) {
     const options = Object.fromEntries(b.options.map((o) => [o.key, o.default]));
     const l = b.launch({ binary: "/bin/x", port: 4321, options, model: { id: "id", name: "n", path: "/m/file", backend: b.id, kind: b.kind, options, sizeBytes: 1 } });
-    assert.ok(l.args.includes("4321") && l.args.includes("/m/file"), b.id);
+    const told = [...l.args, ...(l.config?.text.match(/[\w/]+/g) ?? [])]; // on the command line, or in the settings file
+    assert.ok(told.includes("4321") && told.includes("/m/file"), b.id);
     assert.ok(!l.args.some((a) => a === "" || a.includes("undefined")), b.id);
   }
   // Kept minimal on purpose: context and KV in view, the rest under "Avanzate".

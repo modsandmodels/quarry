@@ -16,6 +16,12 @@ export async function tempHome(t: TestContext): Promise<string> {
   return home;
 }
 
+/** The head of an audio.cpp file: all that Quarry reads of it. */
+export const audioGguf = (family: string): Buffer => {
+  const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; }, u64 = (n: number) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; }, str = (s: string) => Buffer.concat([u64(s.length), Buffer.from(s)]);
+  return Buffer.concat([Buffer.from("GGUF"), u32(3), u64(0), u64(2), str("general.architecture"), u32(8), str("audiocpp"), str("audiocpp.model_spec.family"), u32(8), str(family)]);
+};
+
 /** A complete Quarry on a random port, with fake models and its own folders. */
 export async function studio(t: TestContext, models: Record<string, object>, opt: { metrics?: string; overflowsToDisk?: boolean; waitNoticeMs?: number } = {}) {
   const home = await tempHome(t), dir = path.join(home, "models");

@@ -107,6 +107,8 @@ export class Studio {
   }
 
   async close(): Promise<void> { this.abort?.abort(); await this.work; }
+  /** Settled once the picture under way is made, or is not going to be. */
+  settled(): Promise<void> { return this.work; }
 
   private key = (m: Model, pixels: number, cold: boolean, edit: boolean) => [m.id, m.sizeBytes, Number(m.sizes?.cfg ?? m.options.cfg) > 1 ? "cfg" : "", ...(edit ? ["edit"] : []), cold ? "cold" : "", pixels].join("|");
 

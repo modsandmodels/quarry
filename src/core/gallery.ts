@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { UserError } from "./types.ts";
+import { isWav } from "./wav.ts";
 import { eachLimited, writeAtomic } from "./util.ts";
 
 export interface PictureInfo {
@@ -10,7 +11,11 @@ export interface PictureInfo {
   /** For an edit: the picture it was made from, and the first one of the series. */
   edited_from?: string; original?: string; /** Made from a smaller copy of it. */ fast?: boolean;
 }
-export interface Picture { name: string; dir: string; bytes: number; created: number; info: Partial<PictureInfo> }
+export interface Item<I> { name: string; dir: string; bytes: number; created: number; info: Partial<I> }
+export type Picture = Item<PictureInfo>;
+
+/** What a gallery holds. */
+export interface Sort { ext: string; valid(b: Buffer): boolean; wrong: string; missing: string; none: string }
 
 const details = (file: string): Promise<any> => fs.readFile(`${file}.json`, "utf8").then(JSON.parse).then((v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null), () => null);
 
@@ -19,9 +24,10 @@ export interface Source { file: string; name: string; original: string; width: n
 
 export const isPng = (b: Buffer): boolean => b.length >= 8 && b.readUInt32BE(0) === 0x89504e47;
 
-const NAME = /^[^/\\:*?"<>|\0]+\.png$/i;
+export const PICTURES: Sort = { ext: "png", valid: isPng, wrong: "Il motore non ha restituito un'immagine PNG.", missing: "Immagine non trovata.", none: "Indica le immagini da eliminare." };
+export const SOUNDS: Sort = { ext: "wav", valid: isWav, wrong: "Il motore non ha restituito un audio WAV.", missing: "Audio non trovato.", none: "Indica gli audio da eliminare." };
 
-/** A folder the user chose for pictures: it must be there already, so that an unplugged disk is not mistaken for an empty one. */
+/** A folder the user chose: it must be there already, so that an unplugged disk is not mistaken for an empty one. */
 export async function usableDir(dir: unknown): Promise<string> {
   if (typeof dir !== "string" || !path.isAbsolute(dir)) throw new UserError("Indica il percorso completo della cartella.");
   const p = path.resolve(dir);
@@ -31,17 +37,19 @@ export async function usableDir(dir: unknown): Promise<string> {
 }
 
 /**
- * Plain folders of PNG files, each with its details beside it as `file.png.json`. The files are the only record.
- * In the folders the user chose, which can hold anything, only the pictures made here count.
+ * Plain folders of pictures or recordings, each with its details beside it as `file.png.json`. The files are the only
+ * record. In the folders the user chose, which can hold anything, only what was made here counts.
  */
-export class Gallery {
+export class Gallery<I extends { created_at: string; seed?: number } = PictureInfo> {
   dir: string;
   /** Moves a file to the system's bin. Without one, deleting is for good. */
   trash: ((file: string) => Promise<void>) | null = null;
   private readonly chosen: () => { dir: string | null; seen: string[] };
-  constructor(dir: string, chosen: () => { dir: string | null; seen: string[] } = () => ({ dir: null, seen: [] })) { this.dir = dir; this.chosen = chosen; }
+  private readonly sort: Sort;
+  constructor(dir: string, chosen: () => { dir: string | null; seen: string[] } = () => ({ dir: null, seen: [] }), sort = PICTURES) { this.dir = dir; this.chosen = chosen; this.sort = sort; }
+  private named(n: string): boolean { return /^[^/\\:*?"<>|\0]+$/.test(n) && !n.startsWith(".") && n.toLowerCase().endsWith(`.${this.sort.ext}`); }
 
-  /** Where the next picture goes. */
+  /** Where the next one goes. */
   get target(): string { return this.chosen().dir ?? this.dir; }
   private folders(): string[] { const c = this.chosen(); return [...new Set([this.dir, ...(c.dir ? [c.dir] : []), ...c.seen])]; }
   private async mine(file: string): Promise<boolean> {
@@ -51,9 +59,9 @@ export class Gallery {
 
   /** The file behind a name, or an error: names come from outside and must stay in the folder. */
   async file(name: unknown): Promise<string> {
-    if (typeof name === "string" && NAME.test(name) && !name.startsWith("."))
+    if (typeof name === "string" && this.named(name))
       for (const d of this.folders()) { const file = path.join(d, name); if (await this.mine(file)) return file; }
-    throw new UserError("Immagine non trovata.", 404);
+    throw new UserError(this.sort.missing, 404);
   }
 
   /** A picture to be edited: its real size is in the file, whatever its details say. */
@@ -65,36 +73,36 @@ export class Gallery {
     return { file, name: path.basename(file), original: typeof info?.original === "string" ? info.original : path.basename(file), width, height };
   }
 
-  async list(): Promise<Picture[]> {
+  async list(): Promise<Item<I>[]> {
     const taken = new Set<string>(), files: string[] = [];
     for (const d of this.folders()) {
       // A chosen folder can be on a disk that is away: its pictures come back with it.
       const names = await fs.readdir(d).catch((e) => { if (d !== this.dir || e.code === "ENOENT") return [] as string[]; throw e; }), all = new Set(names);
       for (const n of names) {
-        if (!NAME.test(n) || n.startsWith(".") || taken.has(n) || (d !== this.dir && !all.has(`${n}.json`))) continue;
+        if (!this.named(n) || taken.has(n) || (d !== this.dir && !all.has(`${n}.json`))) continue;
         if (d !== this.dir && !(await this.mine(path.join(d, n)))) continue;
         taken.add(n); files.push(path.join(d, n));
       }
     }
-    const all = await eachLimited(files, 16, async (file): Promise<Picture | null> => {
+    const all = await eachLimited(files, 16, async (file): Promise<Item<I> | null> => {
       const s = await fs.lstat(file).catch(() => null);
       if (!s?.isFile()) return null;
       const info = await details(file), at = Date.parse(info?.created_at);
       return { name: path.basename(file), dir: path.dirname(file), bytes: s.size, created: Number.isFinite(at) ? at : s.mtimeMs, info: info ?? {} };
     });
-    return all.filter((p): p is Picture => p !== null).sort((a, b) => b.created - a.created || b.name.localeCompare(a.name));
+    return all.filter((p): p is Item<I> => p !== null).sort((a, b) => b.created - a.created || b.name.localeCompare(a.name));
   }
 
-  async save(png: Buffer, info: PictureInfo, dir = this.dir): Promise<string> {
-    if (!isPng(png)) throw new UserError("Il motore non ha restituito un'immagine PNG.", 502);
+  async save(data: Buffer, info: I, dir = this.dir): Promise<string> {
+    if (!this.sort.valid(data)) throw new UserError(this.sort.wrong, 502);
     if (dir === this.dir) await fs.mkdir(dir, { recursive: true }); else await usableDir(dir);
     const d = new Date(info.created_at), two = (n: number) => String(n).padStart(2, "0");
     const base = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}_${info.seed ?? "importata"}`;
     for (let n = 1; ; n++) {
-      const name = `${base}${n > 1 ? `_${n}` : ""}.png`, file = path.join(dir, name);
-      // One name, one picture, across all folders.
+      const name = `${base}${n > 1 ? `_${n}` : ""}.${this.sort.ext}`, file = path.join(dir, name);
+      // One name, one file, across all folders.
       if ((await Promise.all([...new Set([dir, ...this.folders()])].map((d) => fs.lstat(path.join(d, name)).then(() => true, () => false)))).some(Boolean)) continue;
-      await writeAtomic(file, png);
+      await writeAtomic(file, data);
       await writeAtomic(`${file}.json`, JSON.stringify(info, null, 2) + "\n");
       return name;
     }
@@ -102,7 +110,7 @@ export class Gallery {
 
   /** Every name is checked before the first file goes. */
   async remove(names: unknown): Promise<number> {
-    if (!Array.isArray(names) || !names.length) throw new UserError("Indica le immagini da eliminare.");
+    if (!Array.isArray(names) || !names.length) throw new UserError(this.sort.none);
     const files = await Promise.all([...new Set(names)].map((n) => this.file(n)));
     const drop = this.trash ?? ((f: string) => fs.rm(f));
     for (const f of files) {

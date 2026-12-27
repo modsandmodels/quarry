@@ -3,11 +3,13 @@
 Run and switch local language models from one small desktop app, with any engine, on Linux and Windows.
 
 - **Pick a model anywhere.** Quarry serves one OpenAI-compatible address. The first message to a model loads it and unloads the previous one.
-- **Bring your own engine.** [llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt), [Strata](https://github.com/Niko1221/Strata) and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) are optional. A new one is [one JSON file](docs/backends.md).
+- **Bring your own engine.** [llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt), [Strata](https://github.com/Niko1221/Strata), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [audio.cpp](https://github.com/0xShug0/audio.cpp) are optional. A new one is [one JSON file](docs/backends.md).
 - **Measured numbers only.** Prompt and decode speed, expert hits, VRAM and RAM come from the engine and the system. What an engine does not report is shown as not available.
 - **Download from Hugging Face.** Search, choose a version, pause and resume. Every file is checked against its SHA-256.
 - **Coding agents.** One table decides which models OpenCode, [dsh](https://github.com/deepseek-ai/deepseek-harness) and [pi](https://github.com/earendil-works/pi) see. An optional [skill](docs/api.md#pictures-and-downloads) teaches agents to manage Quarry themselves.
 - **Images.** Progress with a time estimate, and a gallery where pictures can be edited, every version kept.
+- **Voices.** Texts read aloud, with voices made from a description that stay the same from one recording to the next.
+- **Models as tools.** An [MCP server](docs/api.md#tools-for-other-models) lets other models use yours, after checking memory and what is loaded every time.
 - **OpenCode built in.** Your models appear in [OpenCode](docs/opencode.md), with live metrics in OpenCode Desktop.
 
 The interface is in Italian.

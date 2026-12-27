@@ -117,21 +117,23 @@ async function expect(form: HTMLFormElement) {
   if (el) el.textContent = !r ? "" : r.etaMs === null ? "Durata: la saprò dopo la prima immagine" : `Circa ${time(r.etaMs)}${r.exact ? "" : ", stimati da altri formati"}${r.cold ? ", avvio compreso" : ""}`;
 }
 
-/** Where pictures go: from now on, or just the next one. */
-function chooseFolder() {
-  const d = $<HTMLDialogElement>("dialog"), p = state!.pictures;
+/** Where new files go: from now on, or just the next ones. */
+export interface Where { title: string; next: string; note: string; key: "pictures" | "sounds"; now: { dir: string; usual: string }; once(): string | null; set(v: string | null): void }
+const pictures = (): Where => ({ title: "Dove salvare le immagini", next: "Solo la prossima immagine", note: "Accanto a ogni immagine resta un piccolo file con descrizione e impostazioni. La galleria mostra anche le immagini delle altre cartelle.", key: "pictures", now: state!.pictures, once: () => once, set: (v) => { once = v; images(); } });
+export function chooseFolder(w: Where) {
+  const d = $<HTMLDialogElement>("dialog"), p = w.now, once = w.once();
   d.onclose = null;
-  d.innerHTML = `<form><h1>Dove salvare le immagini</h1><label style="margin:16px 0 0">Cartella<input name="dir" value="${esc(once ?? p.dir)}" spellcheck="false"></label>${bridge ? `<p>${button("", "", "Sfoglia")}</p>` : ""}
-  <div class="choices"><label class="row"><input type="radio" name="when" value="once" ${once ? "checked" : ""}>Solo la prossima immagine</label><label class="row"><input type="radio" name="when" value="always" ${once ? "" : "checked"}>Da ora in poi</label></div>
-  <p class="dim small">Accanto a ogni immagine resta un piccolo file con descrizione e impostazioni. La galleria mostra anche le immagini delle altre cartelle.</p>
+  d.innerHTML = `<form><h1>${w.title}</h1><label style="margin:16px 0 0">Cartella<input name="dir" value="${esc(once ?? p.dir)}" spellcheck="false"></label>${bridge ? `<p>${button("", "", "Sfoglia")}</p>` : ""}
+  <div class="choices"><label class="row"><input type="radio" name="when" value="once" ${once ? "checked" : ""}>${w.next}</label><label class="row"><input type="radio" name="when" value="always" ${once ? "" : "checked"}>Da ora in poi</label></div>
+  <p class="dim small">${w.note}</p>
   <p class="bad" id="formError" role="alert"></p><div class="row"><button class="primary">Salva</button><button type="button" data-act="close">Annulla</button><span class="grow"></span>${once || p.dir !== p.usual ? `<button type="button" class="quiet" id="usual">Torna alla solita</button>` : ""}</div></form>`;
   const form = d.querySelector("form")!, input = form.querySelector<HTMLInputElement>("[name=dir]")!, browse = form.querySelector<HTMLButtonElement>("[data-act='']");
   if (browse) { delete browse.dataset.act; browse.onclick = async () => { const f = await bridge!.pick("folder"); if (f) input.value = f; }; }
   const save = async (dir: string | null) => {
     try {
-      if (dir !== null && new FormData(form).get("when") === "once") { await call("GET", `/api/folder?${new URLSearchParams({ path: dir })}`); once = dir; d.close(); images(); return; }
-      apply(await call("PATCH", "/api/settings", { pictures: { dir } }));
-      once = null; d.close(); images();
+      if (dir !== null && new FormData(form).get("when") === "once") { await call("GET", `/api/folder?${new URLSearchParams({ path: dir })}`); w.set(dir); d.close(); return; }
+      apply(await call("PATCH", "/api/settings", { [w.key]: { dir } }));
+      w.set(null); d.close();
     } catch (e) { $("formError").textContent = (e as Error).message; }
   };
   form.onsubmit = (ev) => { ev.preventDefault(); void save(input.value.trim()); };
@@ -349,7 +351,7 @@ async function removeOpen() {
 }
 
 export const imageActions: Record<string, (arg: string) => unknown> = {
-  sizes: chooseSizes, folder: chooseFolder,
+  sizes: chooseSizes, folder: () => chooseFolder(pictures()),
   cancelDraw: () => call("POST", "/api/draw/cancel"),
   pickAll: () => { for (const p of tops) chosen.add(p.name); gallery(); },
   pickNone: () => { chosen.clear(); gallery(); },

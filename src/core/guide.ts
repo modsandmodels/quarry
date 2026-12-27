@@ -8,7 +8,7 @@ export function guideText(backends: Backend[], port: number): string {
   const api = `http://127.0.0.1:${port}`;
   return `---
 name: quarry
-description: Manage Quarry, the app that runs local AI models on this computer. Use it whenever the user wants to add, download, remove, load, unload or configure a local model, change context, KV cache, GPU or speculative settings, generate images locally, set up a backend (Basalt, llama.cpp, stable-diffusion.cpp, Strata), choose which local models OpenCode, dsh (DeepSeek Harness) or pi can use, or fix a local model that fails or is slow. Also for requests in Italian such as "aggiungi un modello", "scarica il modello", "cambia il contesto", "modelli locali".
+description: Manage Quarry, the app that runs local AI models on this computer. Use it whenever the user wants to add, download, remove, load, unload or configure a local model, change context, KV cache, GPU or speculative settings, generate images locally, read texts aloud or make voices (text to speech), set up a backend (Basalt, llama.cpp, stable-diffusion.cpp, audio.cpp, Strata), choose which local models OpenCode, dsh (DeepSeek Harness) or pi can use, or fix a local model that fails or is slow. Also for requests in Italian such as "aggiungi un modello", "scarica il modello", "cambia il contesto", "modelli locali".
 ---
 <!-- Written by Quarry and kept up to date by it: edits are lost. To remove it: PATCH /api/settings {"agentGuide":false}. The same text is at ${api}/agents.md -->
 
@@ -94,6 +94,21 @@ curl -s -X PATCH ${api}/api/models/ID -H 'Content-Type: application/json' -d '{"
 
 Pictures are kept in \`pictures.dir\`. \`POST /api/draw/cancel\` stops the current one.
 
+## Voices
+
+\`\`\`sh
+curl -s -X POST ${api}/api/speak -H 'Content-Type: application/json' -d '{"text":"...","voice":"VOICE","seed":7,"speed":1.05,"takes":3,"dir":"/existing/folder"}'   # answers when done: {"names","files","error","note"}
+curl -s -X POST ${api}/api/voices -H 'Content-Type: application/json' -d '{"name":"Night porter","description":"A calm man in his fifties with a low, dry voice, slightly bored.","seed":7}'   # -> {"id"}
+curl -s ${api}/api/voices/VOICE -o voice.wav   # how it sounds
+curl -s -X DELETE ${api}/api/voices/VOICE -H 'Content-Type: application/json' -d '{}'
+\`\`\`
+
+Only \`text\` is required. Voices are those in \`voices\` of the state plus \`speech.builtin\` of the model; \`speech.languages\` lists what it speaks (\`"language":"en"\`). The same voice, text, seed and speed give the same recording; further takes use the seeds that follow. Write numbers and abbreviations out in words. Beside each WAV, \`file.wav.json\` holds its settings and, when the aligner is installed, \`words\` with start and end in seconds, for subtitles. Check \`error\` and \`note\` in the answer. A new voice comes from a description, in English; never describe a real person. \`POST ${api}/v1/audio/speech\` (\`input\`, \`voice\`, \`speed\`) returns a WAV without keeping it.
+
+## Tools for other models (MCP)
+
+\`${api}/mcp\` offers \`quarry_ask\`, \`quarry_draw\` and \`quarry_speak\` over Streamable HTTP. Each call needs a pass from \`quarry_check\`, which looks at the memory and at whether the caller is itself the loaded model. Quarry adds it to OpenCode when that agent is on; elsewhere add the address by hand, for Claude Code with \`claude mcp add --scope user --transport http quarry ${api}/mcp\`. If you have these tools, prefer them to the calls above for text, pictures and recordings.
+
 ## Settings
 
 \`PATCH /api/settings\` with any of these:
@@ -107,11 +122,13 @@ Pictures are kept in \`pictures.dir\`. \`POST /api/draw/cancel\` stops the curre
 | \`port\` | From the next start. |
 | \`agents\` | \`{"opencode":{"on":true,"except":["ID"]}}\`. Which models OpenCode, \`dsh\` and \`pi\` see: all, minus those in \`except\`. Quarry writes only its own provider in their configuration. |
 | \`pictures\` | \`{"dir":"/full/path"}\`: where new pictures go. \`null\` is the usual folder. |
+| \`sounds\` | The same for recordings. |
+| \`mcp\` | Offer the models as tools at \`/mcp\`. |
 | \`agentGuide\` | Keeps this guide installed. The window does not show it. |
 
 ## Backends and their options
 
 A backend Quarry does not know can be added with a JSON file in the \`backends\` folder beside \`config.json\`; refresh afterwards. Problems show up in \`notices\`.
 
-${backends.map((b) => `### ${b.name} (\`${b.id}\`, ${b.kind === "image" ? "images" : "text"})\n\n${b.homepage ? `Install from ${b.homepage}, then set its ${b.locate} in \`backends\`.\n\n` : ""}${b.options.length ? `| Option | Values | Default | Meaning |\n|---|---|---|---|\n${b.options.map((o) => `| \`${o.key}\` | ${cell(values(o))} | ${o.default === "" ? "empty" : `\`${cell(o.default)}\``} | ${cell(o.label)}${o.help ? `. ${cell(o.help)}` : ""} |`).join("\n")}\n` : "No options.\n"}`).join("\n")}`;
+${backends.map((b) => `### ${b.name} (\`${b.id}\`, ${{ image: "images", speech: "voices", text: "text" }[b.kind]})\n\n${b.homepage ? `Install from ${b.homepage}, then set its ${b.locate} in \`backends\`.\n\n` : ""}${b.options.length ? `| Option | Values | Default | Meaning |\n|---|---|---|---|\n${b.options.map((o) => `| \`${o.key}\` | ${cell(values(o))} | ${o.default === "" ? "empty" : `\`${cell(o.default)}\``} | ${cell(o.label)}${o.help ? `. ${cell(o.help)}` : ""} |`).join("\n")}\n` : "No options.\n"}`).join("\n")}`;
 }

@@ -2,7 +2,8 @@ import type { Backend, Health, Launch, Metrics, Model } from "./types.ts";
 import { NO_METRICS, UserError } from "./types.ts";
 import { LoadTracker, type LoadProfile, type LoadProgress } from "./loading.ts";
 import { EngineProcess } from "./process.ts";
-import { freePort, sleep } from "./util.ts";
+import path from "node:path";
+import { freePort, sleep, writeAtomic } from "./util.ts";
 
 export type Status = "idle" | "loading" | "ready" | "stopping" | "error";
 export interface EngineState {
@@ -155,7 +156,12 @@ export class Engine {
       const warning = await this.deps.checkMemory(prepared);
       const port = await freePort();
       if (abort.signal.aborted) throw new UserError("Caricamento annullato.", 503);
-      const launch = prepared.launch(port);
+      let launch = prepared.launch(port);
+      if (launch.config) {
+        const file = path.join(path.dirname(this.deps.pidFile), "engine-config.json");
+        await writeAtomic(file, launch.config.text);
+        launch = { ...launch, args: [...launch.args, launch.config.flag, file] };
+      }
       this.log(`$ ${[launch.command, ...launch.args].join(" ")}`);
       const p = proc = new EngineProcess(launch, port, this.deps.pidFile, (l) => this.log(l));
       const r: Running = this.running = { prepared, process: p, baseUrl: `http://127.0.0.1:${port}`, dead: new AbortController() };

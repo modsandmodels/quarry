@@ -1,6 +1,7 @@
 import type { snapshot } from "../core/server.ts";
 import { downloads, hub, hubActions, navDownloads, submitSearch } from "./hub.ts";
 import { chooseModels, settings } from "./settings.ts";
+import { speak, spoken, voice, voiceActions } from "./voice.ts";
 import { draw, imageActions, images, results } from "./images.ts";
 import { contextOf, DEFAULT_CONTEXT, type MetricName, type Model, type OptionSpec } from "../core/types.ts";
 
@@ -101,7 +102,7 @@ function modelRow(m: Model) {
   const sub = m.problem ? `<span class="bad">${esc(m.problem)}</span>` : !b?.detection.installed ? `<span class="warn">${esc(b?.name ?? m.backend)} non è installato</span>`
     : `${esc(b.name)} · ${n(m.sizeBytes / 2 ** 30, 1)} GiB${m.kind === "text" ? ` · ${n(contextOf(m) / 1024)}K contesto` : ""}`;
   return `<div class="row"><div class="grow"><div class="clip">${esc(m.name)}</div><div class="dim small clip">${sub}</div></div><div class="actions">${button("edit", m.id, "Opzioni", "quiet")}${
-    current ? `<button disabled>${e.status === "ready" ? "Caricato" : "In corso"}</button>` : button("load", m.id, "Carica", "", m.problem || !b?.detection.installed || m.kind === "image" ? "disabled" : "")}</div></div>`;
+    current ? `<button disabled>${e.status === "ready" ? "Caricato" : "In corso"}</button>` : button("load", m.id, "Carica", "", m.problem || !b?.detection.installed || m.kind !== "text" ? "disabled" : "")}</div></div>`;
 }
 
 function models() {
@@ -121,7 +122,7 @@ function backends() {
   }).join("")}</div>`);
 }
 
-const VIEWS: Record<string, [string, () => void]> = { models: ["Modelli", models], hub: ["Scarica modelli", hub], images: ["Immagini", images], activity: ["Attività", activity], backends: ["Backend", backends], settings: ["Impostazioni", settings] };
+const VIEWS: Record<string, [string, () => void]> = { models: ["Modelli", models], hub: ["Scarica modelli", hub], images: ["Immagini", images], voice: ["Voce", voice], activity: ["Attività", activity], backends: ["Backend", backends], settings: ["Impostazioni", settings] };
 
 function meters() {
   const { ram, gpus } = state!.system;
@@ -131,15 +132,16 @@ function meters() {
 
 function render() {
   if (!state) return;
-  const hasImages = state.models.some((m) => m.kind === "image");
-  if (view === "images" && !hasImages) view = "models";
-  put("tabs", Object.entries(VIEWS).filter(([k]) => k !== "images" || hasImages).map(([k, [t]]) => button("tab", k, t, "", k === view ? 'aria-current="page"' : "")).join(""));
+  const has = (page: string) => (page !== "images" && page !== "voice") || state!.models.some((m) => m.kind === (page === "voice" ? "speech" : "image"));
+  if (!has(view)) view = "models";
+  put("tabs", Object.entries(VIEWS).filter(([k]) => has(k)).map(([k, [t]]) => button("tab", k, t, "", k === view ? 'aria-current="page"' : "")).join(""));
   put("notices", [...(online ? [] : ["Quarry non risponde. Riprovo tra poco."]), ...state.notices].map((x) => `<div class="notice">${esc(x)}</div>`).join(""));
   navDownloads();
   meters();
   $("hero").hidden = !["models", "activity"].includes(view);
   hero();
   results();
+  spoken();
   $("view").dataset.page = view;
   VIEWS[view]![1]();
 }
@@ -224,8 +226,8 @@ const ACTIONS: Record<string, (arg: string) => unknown> = {
     await call("POST", "/api/unload", { force: busy });
   },
   refresh: async () => apply(await call("POST", "/api/refresh")),
-  ...imageActions, ...hubActions, agents: chooseModels,
-  edit, editImage: () => edit(document.querySelector<HTMLSelectElement>("#draw [name=model]")!.value),
+  ...imageActions, ...voiceActions, ...hubActions, agents: chooseModels,
+  edit, voiceOptions: () => edit(document.querySelector<HTMLSelectElement>("#speak [name=model]")?.value ?? state!.models.find((m) => m.kind === "speech")!.id), editImage: () => edit(document.querySelector<HTMLSelectElement>("#draw [name=model]")!.value),
   context: (v) => { document.querySelector<HTMLInputElement>("#dialog [name=context]")!.value = v; },
   close: () => $<HTMLDialogElement>("dialog").close(),
   remove: async (id) => { await call("DELETE", `/api/models/${encodeURIComponent(id)}`).then(apply); $<HTMLDialogElement>("dialog").close(); },
@@ -233,7 +235,9 @@ const ACTIONS: Record<string, (arg: string) => unknown> = {
     const { id } = await call("POST", "/api/models", { path: p });
     apply(await call("GET", "/api/state"));
     // An image model still needs its other files.
-    if (state!.models.find((m) => m.id === id)?.kind === "image") { view = "images"; render(); edit(id); $("dialog").querySelector("details")!.open = true; }
+    const kind = state!.models.find((m) => m.id === id)?.kind;
+    if (kind === "speech") go("voice");
+    if (kind === "image") { view = "images"; render(); edit(id); $("dialog").querySelector("details")!.open = true; }
   },
   addDir: addFolder,
   removeDir: async (d) => apply(await call("PATCH", "/api/settings", { modelDirs: state!.settings.modelDirs.filter((x) => x !== d) })),
@@ -254,9 +258,9 @@ document.addEventListener("change", async (ev) => {
 document.addEventListener("submit", async (ev) => {
   const form = ev.target as HTMLFormElement;
   if (form.id === "hub") { ev.preventDefault(); return submitSearch(); }
-  if (form.id !== "draw") return;
+  if (form.id !== "draw" && form.id !== "speak") return;
   ev.preventDefault();
-  try { await draw(form); } catch (e) { toast((e as Error).message); }
+  try { await (form.id === "speak" ? speak() : draw(form)); } catch (e) { toast((e as Error).message); }
 });
 
 const events = new EventSource("/api/events");

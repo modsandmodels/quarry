@@ -6,11 +6,14 @@ import { Engine, type Prepared } from "./engine.ts";
 import os from "node:os";
 import type { Autostart } from "./autostart.ts";
 import { Studio } from "./draw.ts";
-import { Gallery } from "./gallery.ts";
+import { Gallery, SOUNDS } from "./gallery.ts";
+import { Speaker, type SoundInfo } from "./speech.ts";
+import { ALIGNER, SPEECH, Voices } from "./voices.ts";
 import { isProfile } from "./loading.ts";
 import { findModelFiles, findProjector, inspect, keepKnown } from "./modelfile.ts";
 import { type AgentId, agents, writeGuide } from "./agents.ts";
 import { Downloads } from "./downloads.ts";
+import { Mcp } from "./mcp.ts";
 import { Hub } from "./hub.ts";
 import { reapOrphan } from "./process.ts";
 import { type SizeChoice, sizeProblem, sizesOf } from "./sizes.ts";
@@ -67,6 +70,13 @@ export class Quarry {
   /** Pictures made here. The desktop app points it at the system's own folder. */
   readonly gallery = new Gallery(path.join(os.homedir(), "Pictures", "Quarry"), () => this.store.config.pictures);
   readonly studio: Studio;
+  /** Recordings made here, and the voices to make them with. */
+  readonly sounds = new Gallery<SoundInfo>(path.join(os.homedir(), "Music", "Quarry"), () => this.store.config.sounds, SOUNDS);
+  readonly voices: Voices;
+  readonly speaker = new Speaker(this);
+  readonly mcp = new Mcp(this);
+  /** The word aligner found among the models. */
+  private aligner = "";
   /** The port in use, which a new setting changes only at the next start. */
   port: number | null = null;
 
@@ -74,6 +84,7 @@ export class Quarry {
     this.home = home;
     this.store = new Store(home);
     this.studio = new Studio(this, home);
+    this.voices = new Voices(path.join(home, "voices"));
     this.hub = new Hub(home);
     this.downloads = new Downloads(home, this.hub, () => this.changed(), () => this.refresh());
     this.loadsFile = path.join(home, "loads.json");
@@ -95,13 +106,14 @@ export class Quarry {
       if (loads && typeof loads === "object" && !Array.isArray(loads)) this.loads = loads;
       if (await reapOrphan(path.join(this.home, "engine.json"))) this.notices.push("Chiuso un motore rimasto acceso dalla sessione precedente.");
       await this.hub.load();
+      await this.voices.load();
       await this.refresh();
     } finally { this.markReady(); }
     await this.downloads.start();
     this.timer = setInterval(() => void this.tick(), POLL_MS);
   }
 
-  async close(): Promise<void> { clearInterval(this.timer); const drawing = this.studio.close(); await Promise.all([this.engine.close(), this.downloads.close()]); await drawing; }
+  async close(): Promise<void> { clearInterval(this.timer); const drawing = Promise.all([this.studio.close(), this.speaker.close()]); await Promise.all([this.engine.close(), this.downloads.close()]); await drawing; }
 
   private async tick(): Promise<void> {
     const idle = this.store.config.idleMinutes, e = this.engine;
@@ -169,6 +181,8 @@ export class Quarry {
       entries.push({ id, path: f });
     }
     const models = await eachLimited(entries.filter((m) => !m.hidden), 8, (m) => this.describe(m));
+    this.aligner = "";
+    for (const f of files) if (!this.aligner && /align/i.test(path.basename(f)) && (await inspect(f)).audio === ALIGNER) this.aligner = f;
     keepKnown(entries.map((m) => m.path));
     this.models = models.filter((m): m is Model => m !== null).sort((a, b) => a.name.localeCompare(b.name));
     this.changed();
@@ -177,17 +191,19 @@ export class Quarry {
 
   private async describe(m: SavedModel): Promise<Model | null> {
     const info = await inspect(m.path);
-    if (!m.added && !m.backend && (info.family || (info.architecture && NOT_LANGUAGE.test(info.architecture)))) return null;
+    if (!m.added && !m.backend && (info.family || (info.architecture && NOT_LANGUAGE.test(info.architecture)) || (info.audio && !SPEECH[info.audio]))) return null;
     const candidates = this.backends.filter((b) => b.accepts(m.path));
     // An explicit choice wins; otherwise the first installed backend that reads this file.
-    const b = (m.backend && this.backend(m.backend)) || candidates.find((c) => this.detections[c.id]?.installed) || candidates[0];
+    const b = (m.backend && this.backend(m.backend)) || (info.audio && this.backend("audio.cpp")) || candidates.find((c) => this.detections[c.id]?.installed) || candidates[0];
     const options: Options = Object.fromEntries((b?.options ?? []).map((o) => [o.key, m.options?.[o.key] ?? o.default]));
+    const speech = b?.kind === "speech" ? SPEECH[info.audio ?? ""] : undefined;
     let vision = options.vision !== undefined ? options.vision !== "off" : false;
     if (b?.id === "llama.cpp") vision = Boolean(options.mmproj || (await findProjector(m.path)));
     return {
       id: m.id, path: m.path, name: m.name ?? path.basename(m.path).replace(/(-00001-of-\d+)?\.\w+$/, ""), backend: b?.id ?? m.backend ?? "",
       kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, moe: info.moe, vision, ...(info.architecture && b?.single?.test(info.architecture) ? { single: true } : {}), ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
-      problem: info.problem ?? (b ? undefined : "Nessun backend legge questo formato."),
+      ...(speech ? { speech: { family: info.audio!, languages: Object.keys(speech.languages), builtin: speech.builtin } } : {}),
+      problem: info.problem ?? (b?.kind === "speech" && !speech ? `Quarry non sa usare questo modello audio${info.audio ? ` (${info.audio})` : ""}.` : undefined) ?? (b ? undefined : "Nessun backend legge questo formato."),
     };
   }
 
@@ -203,6 +219,7 @@ export class Quarry {
     if (!det.installed || !det.path) throw new UserError(`${backend.name} non è installato. ${det.hint ?? ""}`.trim(), 424);
     const model = { ...known, sizeBytes, options: { ...known.options } };
     if (backend.id === "llama.cpp" && !model.options.mmproj) model.options.mmproj = (await findProjector(model.path)) ?? "";
+    if (model.kind === "speech" && !model.options.aligner) model.options.aligner = this.aligner;
     if ("context" in model.options) model.options.context = contextOf(model);
     if (model.single) model.options.parallel = backend.options.find((o) => o.key === "parallel")!.default; // the engine would refuse to start
     const binary = det.path;
@@ -213,6 +230,13 @@ export class Quarry {
 
   /** How long this model's last load took; image engines read their weights later, so for them it is short. */
   loadMs(m: Model): number { const p = this.loads[loadKey(m)]; return isProfile(p) ? p.startMs + p.weightsMs + p.finishMs : 0; }
+
+  /** Whether a model could be loaded, counting on what the current one would give back. The load itself looks again. */
+  async room(m: Model): Promise<{ fits: boolean; needMiB: number; freeMiB: number }> {
+    const { ram, gpus, engine } = await readSystem(this.engine.pid), spill = this.backend(m.backend)?.overflowsToDisk ?? false, room = gpus.map((g) => Math.max(0, g.totalMiB - g.usedMiB));
+    const needMiB = m.sizeBytes / (1 << 20), freeMiB = ram.availableMiB + (engine?.ramMiB ?? 0) + (engine?.vramMiB ?? 0) + (spill ? Math.max(0, ...room) : room.reduce((a, b) => a + b, 0));
+    return { fits: spill || needMiB <= freeMiB, needMiB, freeMiB };
+  }
 
   private async checkMemory({ model, backend }: Prepared): Promise<string | null> {
     const { ram, gpus } = await readSystem();
@@ -255,6 +279,7 @@ export class Quarry {
     const info = await inspect(p);
     if (info.problem) throw new UserError(info.problem);
     if (!backend && (/\.safetensors$/i.test(p) || info.family || (info.architecture && NOT_LANGUAGE.test(info.architecture)))) backend = this.backends.find((b) => b.kind === "image")?.id;
+    if (!backend && info.audio) backend = "audio.cpp";
     if (!backend && !this.backends.some((b) => b.accepts(p))) throw new UserError("Nessun backend legge questo formato.");
     const old = this.store.config.models.find((m) => m.path === p) ?? this.models.find((m) => m.path === p);
     const base = old?.id ?? slug(path.basename(p).replace(/\.\w+$/, ""));
@@ -288,7 +313,7 @@ export class Quarry {
     const models = this.usable().filter((m) => m.kind === "text");
     await Promise.all(agents.map(async (a) => {
       this.agentsFound[a.id] = await a.found();
-      if (c.agents[a.id].on) await a.sync(models.filter((m) => !c.agents[a.id].except.includes(m.id)), port).catch((e) => { errors[a.id] = (e as Error).message; });
+      if (c.agents[a.id].on) await a.sync(models.filter((m) => !c.agents[a.id].except.includes(m.id)), port, c.mcp).catch((e) => { errors[a.id] = (e as Error).message; });
     }));
     if (c.agentGuide) await writeGuide(this.backends, port).catch((e) => { errors.guide = (e as Error).message; });
     this.agentErrors = errors;

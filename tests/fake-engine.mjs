@@ -22,7 +22,8 @@ http.createServer(async (req, res) => {
   const timings = { prompt_n: 100, cache_n: 10, prompt_per_second: 200, predicted_n: 5, predicted_per_second: 42 };
   if (body.stream) {
     res.writeHead(200, { "content-type": "text/event-stream" });
+    if (how.tool) res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ function: { name: `quarry_${how.tool}` } }] } }] })}\n\n`);
     for (let i = 0; i < (how.chunks ?? 1); i++) { res.write(`data: {"from":"${id}","i":${i}}\n\n`); await new Promise((r) => setTimeout(r, how.chunkMs ?? 0)); }
     res.end(`data: ${JSON.stringify({ timings })}\n\ndata: [DONE]\n\n`);
-  } else json({ from: id, timings });
+  } else json({ from: id, timings, choices: [{ message: how.tool ? { tool_calls: [{ function: { name: how.tool } }] } : { content: how.text ?? "" }, finish_reason: "stop" }] });
 }).listen(Number(port), "127.0.0.1");

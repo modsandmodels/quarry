@@ -9,6 +9,8 @@ export interface FileInfo {
   moe?: boolean;
   /** Which image model it is, recognised by its weights; see sizes.ts. */
   family?: string;
+  /** Which audio.cpp model it is. Its files are GGUF too, but only that engine reads them. */
+  audio?: string;
   /** The picture size a .safetensors declares, as "1024x1024". */
   resolution?: string;
   problem?: string;
@@ -108,7 +110,7 @@ async function readGguf(file: string, size: number) {
       for (let i = 0; i < count; i++) {
         const k = await str(r), w = r.ready(4); if (w) await w;
         const v = await value(r, r.u32());
-        if (v !== undefined && /^general\.(architecture|alignment)$|\.(context_length|expert_count)$/.test(k) && meta.size < 64) meta.set(k, v);
+        if (v !== undefined && /^general\.(architecture|alignment)$|^audiocpp\.model_spec\.family$|\.(context_length|expert_count)$/.test(k) && meta.size < 64) meta.set(k, v);
         if (r.pos > size) return null;
       }
       let last = 0;
@@ -132,7 +134,7 @@ async function readGguf(file: string, size: number) {
       const number = (k: string) => { const v = meta.get(k); return typeof v === "number" ? v : undefined; };
       const architecture = text("general.architecture");
       const align = number("general.alignment") || 32, family = reader.family(path.basename(file));
-      return { dataEnd: last ? Math.ceil(r.pos / align) * align + last : r.pos, info: { architecture, contextLength: number(`${architecture}.context_length`), moe: (number(`${architecture}.expert_count`) ?? 0) > 0, ...(family ? { family } : {}) } };
+      return { dataEnd: last ? Math.ceil(r.pos / align) * align + last : r.pos, info: { architecture, contextLength: number(`${architecture}.context_length`), moe: (number(`${architecture}.expert_count`) ?? 0) > 0, ...(family ? { family } : {}), ...(text("audiocpp.model_spec.family") ? { audio: text("audiocpp.model_spec.family") } : {}) } };
     } catch (e) { if (e instanceof Truncated) return null; throw e; }
   });
 }

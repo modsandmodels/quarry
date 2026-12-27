@@ -8,6 +8,7 @@ Base address: `http://127.0.0.1:7411`. Requests must come from this computer (on
 | --- | --- |
 | `GET /v1/models` | Lists models that are complete and whose engine is installed. `status.value` is `loaded` or `unloaded`. |
 | `POST /v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/responses`, `/v1/embeddings` | Loads the request's `model` if needed, then passes the request to its engine. The engine decides which of these it supports. |
+| `POST /v1/audio/speech` | Reads `input` aloud with a voice model and returns a WAV, which is not kept. Accepts `voice`, `speed`, `seed`, `language`. |
 | `POST /v1/images/generations` | The same for an image model. Accepts `prompt`, `size`, `n`, `steps`, `cfg`, `seed`, `negative_prompt`. |
 
 While a model loads, a streaming request receives `: loading` comments after 4 seconds. A failure after that arrives as an event with an `error` object. Before that, and for requests that do not stream, it is an HTTP error:
@@ -53,7 +54,7 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `POST /api/models` | `{"path", "backend"}` |
 | `PATCH /api/models/ID` | `{"name", "backend", "options", "hidden", "sizes", "size"}`. `size` is the size last picked for an image model, given back as `sizes.last`. `sizes` is for image models: `{"added", "hidden"}`, the changes to the sizes the model is made for, or `null` to drop them. The state gives each image model `sizes` with `known`, `source`, `step`, `native`, `added`, `hidden` and `shown`, plus `cfg` (the only one the model works with, or `null`) `edit` (the megapixels an edit needs, or `null` when the model cannot edit) and `framed` (it wants English; a short description is put in a longer sentence for it). |
 | `DELETE /api/models/ID` | Removes it from the list. The file stays. |
-| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "agents", "agentGuide", "autostart", "port", "pictures"}`. `pictures` is `{"dir"}`, the folder for new pictures, or `null` for the usual one. `agents` is `{"opencode": {"on", "except"}, "dsh": …, "pi": …}`, where `except` lists the models an agent does not see. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
+| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "agents", "agentGuide", "autostart", "port", "pictures", "sounds", "mcp"}`. `pictures` is `{"dir"}`, the folder for new pictures, or `null` for the usual one; `sounds` is the same for recordings. `mcp` turns `/mcp` on or off. `agents` is `{"opencode": {"on", "except"}, "dsh": …, "pi": …}`, where `except` lists the models an agent does not see. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
 
 ## Pictures and downloads
 
@@ -71,5 +72,32 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `GET /api/hub/repo?id=` | What a repository offers, with sizes. |
 | `POST /api/hub/downloads` | `{"repo", "rev", "name", "projector", "dir"}` |
 | `POST /api/hub/downloads/ID` | `{"action"}`: `pause`, `resume` or `cancel`. |
+
+## Voices
+
+| Request | Body |
+| --- | --- |
+| `POST /api/speak` | `{"text", "voice", "seed", "speed", "takes", "language", "model", "dir"}`; only `text` is required. Answers when done with `{"names", "files", "error", "note"}`. The same voice, text, seed and speed give the same recording; further takes use the seeds that follow. |
+| `POST /api/speak/cancel` | Finishes the take under way and drops it. Those before it stay. |
+| `GET /api/sounds`, `GET /api/sounds/NAME` | The recordings with their details, and one recording. `info.words` holds the start and end of each word, in seconds, when an aligner is among the models. |
+| `POST /api/sounds/delete` | `{"names"}`. The desktop app moves them to the bin. |
+| `POST /api/voices/preview` | `{"description", "seed"}`. A WAV of a voice made from a description; its seed is in the `X-Seed` header. |
+| `POST /api/voices` | `{"name", "description", "seed"}`. Keeps that voice. |
+| `GET /api/voices/ID`, `DELETE /api/voices/ID` | Hear a saved voice, or remove it. |
+
+The state lists saved voices in `voices`; a voice model has `speech` with its `languages` and `builtin` voices. `speaking` is the job under way and `spoken` the last result.
+
+## Tools for other models
+
+`POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over Streamable HTTP, for protocol 2026-07-28 and, with the older handshake, 2025-03-26 to 2025-11-25. It lets any model, local or not, use the models in Quarry.
+
+| Tool | Does |
+| --- | --- |
+| `quarry_check` | Says what is loaded, busy and free, and whether the caller is itself the loaded model. With `model` it judges that call and gives a pass for it. |
+| `quarry_ask`, `quarry_draw`, `quarry_speak` | An answer, a picture, a recording. Each needs a pass. |
+
+A pass is good for one call, to one model, within two minutes, and only while Quarry stays as it was. When it is spent everything is checked again. A call is refused if the model does not fit in memory, or if loading it would unload one that is answering. A caller says which model it is, but Quarry also notices when the loaded model asks for one of these tools in its own reply: a call that would unload the caller needs `unload_me: true`.
+
+OpenCode is connected by the switch that shows it the models. For Claude Code: `claude mcp add --scope user --transport http quarry http://127.0.0.1:7411/mcp`.
 
 `GET /agents.md` has the same calls explained for coding agents, with every option of every backend.

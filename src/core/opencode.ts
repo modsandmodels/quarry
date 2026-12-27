@@ -52,12 +52,21 @@ function losesDigits(text: string): boolean {
   return numbers.some((t) => (/^-?\d+$/.test(t) ? BigInt(t) !== BigInt(Number(t)) : t.replace(/[eE].*|\D/g, "").replace(/^0+/, "").length > 15));
 }
 
-/** Only the "quarry" provider is written. Everything else in the file is kept as it is. */
-export async function syncOpencode(models: Model[], port: number): Promise<boolean> {
+/** The tools of /mcp, under our own name among those of others. */
+function withTools(conf: any, port: number | null): any {
+  const { [PROVIDER]: had, ...others } = conf.mcp?.servers ?? {};
+  if (port === null) return had === undefined ? conf : { ...conf, mcp: { ...conf.mcp, servers: others } };
+  if (conf.mcp !== undefined && (!conf.mcp || typeof conf.mcp !== "object" || Array.isArray(conf.mcp))) return conf; // not ours to repair
+  // Loading a model and drawing with it can take minutes.
+  return { ...conf, mcp: { ...conf.mcp, servers: { ...conf.mcp?.servers, [PROVIDER]: { type: "remote", url: `http://127.0.0.1:${port}/mcp`, oauth: false, timeout: { execution: 1_800_000 } } } } };
+}
+
+/** Only the "quarry" entries are written. Everything else in the file is kept as it is. */
+export async function syncOpencode(models: Model[], port: number, tools = false): Promise<boolean> {
   const { file, text, conf } = await read();
   const usable = models.filter((m) => m.kind === "text" && !m.problem);
   const next = {
-    ...conf,
+    ...withTools(conf, tools ? port : null),
     providers: {
       ...conf.providers,
       [PROVIDER]: {
@@ -73,7 +82,8 @@ export async function syncOpencode(models: Model[], port: number): Promise<boole
 
 export async function removeFromOpencode(): Promise<void> {
   const { file, conf } = await read();
-  if (!conf.providers?.[PROVIDER]) return;
-  delete conf.providers[PROVIDER];
-  await writeAtomic(file, JSON.stringify(conf, null, 2) + "\n");
+  const next = withTools(conf, null);
+  if (!next.providers?.[PROVIDER] && next === conf) return;
+  delete next.providers?.[PROVIDER];
+  await writeAtomic(file, JSON.stringify(next, null, 2) + "\n");
 }

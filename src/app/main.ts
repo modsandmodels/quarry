@@ -36,7 +36,8 @@ else {
   app.on("second-instance", show);
   const q = new Quarry(configHome());
   q.gallery.dir = path.join(app.getPath("pictures"), "Quarry");
-  q.gallery.trash = (file) => shell.trashItem(file);
+  q.sounds.dir = path.join(app.getPath("music"), "Quarry");
+  q.gallery.trash = q.sounds.trash = (file) => shell.trashItem(file);
   if (app.isPackaged) {
     const login = { path: process.execPath, args: ["--hidden"] };
     q.autostart = process.platform === "win32"
@@ -64,7 +65,7 @@ else {
       const r = await dialog.showOpenDialog(win!, { properties: [kind === "folder" ? "openDirectory" : "openFile"], filters: kind === "folder" ? [] : [{ name: "Modelli", extensions: ["gguf", "basalt", "json", "safetensors"] }, { name: "Tutti i file", extensions: ["*"] }] });
       return r.canceled ? null : r.filePaths[0] ?? null;
     });
-    ipcMain.handle("reveal", async (_e, name: string) => { shell.showItemInFolder(await q.gallery.file(name)); });
+    ipcMain.handle("reveal", async (_e, name: string) => { shell.showItemInFolder(await (/\.wav$/i.test(name) ? q.sounds : q.gallery).file(name)); });
     Menu.setApplicationMenu(null);
     try {
       tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 22, height: 22 }));

@@ -5,10 +5,11 @@ import { timingsToMetrics } from "./backends/shared.ts";
 import { AGENTS, agents, removeGuide } from "./agents.ts";
 import { guideText } from "./guide.ts";
 import { loraFile } from "./draw.ts";
-import { isPng, usableDir } from "./gallery.ts";
+import { type Gallery, isPng, usableDir } from "./gallery.ts";
 import { framed } from "./prompt.ts";
 import { isOwnUser } from "./peer.ts";
 import type { Quarry } from "./quarry.ts";
+import { sample } from "./speech.ts";
 import type { Lease } from "./engine.ts";
 import { contextOf, UserError } from "./types.ts";
 import { VERSION } from "./version.ts";
@@ -73,9 +74,10 @@ export function snapshot(q: Quarry) {
   return {
     version: VERSION, engine: q.engine.state, metrics: q.engine.metrics, system: q.system,
     drawing: q.studio.current, drawn: q.studio.last, pictures: { version: q.studio.version, dir: q.gallery.target, usual: q.gallery.dir, trash: q.gallery.trash !== null },
+    speaking: q.speaker.current, spoken: q.speaker.last, sounds: { version: q.speaker.version, dir: q.sounds.target, usual: q.sounds.dir, trash: q.sounds.trash !== null }, voices: q.voices.list,
     models: q.models, notices: q.notices, downloads: q.downloads.list(), hub: { user: q.hub.user },
     agents: agents.map((a) => ({ id: a.id, name: a.name, found: q.agentsFound[a.id] ?? false, error: q.agentErrors[a.id] ?? null, ...c.agents[a.id] })), guideError: q.agentErrors.guide ?? null,
-    settings: { port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, agentGuide: c.agentGuide, autostart: q.autostartOn },
+    settings: { port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, agentGuide: c.agentGuide, mcp: c.mcp, autostart: q.autostartOn },
     backends: q.backends.map((b) => ({
       id: b.id, name: b.name, description: b.description, homepage: b.homepage, kind: b.kind, locate: b.locate, options: b.options,
       metrics: b.metrics, overflowsToDisk: b.overflowsToDisk, configuredPath: c.backends[b.id]?.path ?? null, detection: q.detections[b.id] ?? { installed: false },
@@ -135,7 +137,7 @@ async function infer(q: Quarry, req: IncomingMessage, res: ServerResponse, url: 
       const t = findTimings(tail);
       q.engine.reportMetrics(lease, t ? timingsToMetrics(t) : {}); // never the figures of an earlier reply
     };
-    await forward(lease, url, headers, payload, res, gone.signal, onTail, failStream);
+    await forward(lease, url, headers, payload, res, gone.signal, onTail, failStream, kind === "text" ? q.mcp.watch(lease.model.id) : null);
   } finally { lease.release(); }
 }
 
@@ -153,7 +155,7 @@ export function imageBody(body: any, lease: Lease): string {
 }
 
 function forward(lease: Lease, url: URL, headers: Record<string, string>, body: string | Buffer, res: ServerResponse, gone: AbortSignal,
-  onTail: ((tail: string) => void) | null, failStream: (m: string, code: number) => void): Promise<void> {
+  onTail: ((tail: string) => void) | null, failStream: (m: string, code: number) => void, watch: ((d: Buffer) => void) | null): Promise<void> {
   return new Promise((resolve, reject) => {
     // An engine that dies reports it more than once ("aborted", then "error"): only the first ending counts.
     let settled = false;
@@ -187,6 +189,7 @@ function forward(lease: Lease, url: URL, headers: Record<string, string>, body: 
       }
       r.on("data", (d: Buffer) => {
         if (settled) return;
+        watch?.(d);
         if (onTail) tail = (tail + d.toString("latin1")).slice(-16_384);
         if (!res.write(d)) { r.pause(); res.once("drain", () => r.resume()); }
       });
@@ -198,6 +201,14 @@ function forward(lease: Lease, url: URL, headers: Record<string, string>, body: 
     gone.addEventListener("abort", stop, { once: true });
     up.end(body);
   });
+}
+
+/** A recording. Players ask for it in pieces when the user jumps to a point. */
+function sendWav(req: IncomingMessage, res: ServerResponse, wav: Buffer, keep: boolean) {
+  const r = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? ""), from = r ? Number(r[1]) : 0, to = Math.min(r?.[2] ? Number(r[2]) : Infinity, wav.length - 1);
+  if (r && from > to) { res.writeHead(416, { "content-range": `bytes */${wav.length}` }); res.end(); return; }
+  res.writeHead(r ? 206 : 200, { "content-type": "audio/wav", "content-length": to - from + 1, "accept-ranges": "bytes", "cache-control": keep ? "private, max-age=86400" : "no-store", "x-content-type-options": "nosniff", ...(r ? { "content-range": `bytes ${from}-${to}/${wav.length}` } : {}) });
+  res.end(wav.subarray(from, to + 1));
 }
 
 export interface ServerOptions { uiDir?: string; waitNoticeMs?: number }
@@ -250,6 +261,14 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
       createReadStream(file).on("error", () => res.destroy()).pipe(res);
       return undefined;
     }
+    if (route === "GET /api/sounds") return { items: await q.sounds.list() };
+    const heard = req.method === "GET" && /^\/api\/(sounds|voices)\/([^/]+)$/.exec(url.pathname);
+    if (heard) {
+      let name: string;
+      try { name = decodeURIComponent(heard[2]!); } catch { throw new UserError("Audio non trovato.", 404); }
+      sendWav(req, res, heard[1] === "voices" ? await sample(q, name) : await fs.readFile(await q.sounds.file(name)), heard[1] === "sounds");
+      return undefined;
+    }
     if (route === "GET /api/events") {
       await q.fresh();
       if (res.destroyed) return undefined;
@@ -290,6 +309,22 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     if (route === "POST /api/pictures/delete") {
       try { return { deleted: await q.gallery.remove(b.names) }; } finally { q.studio.version++; q.changed(); }
     }
+    if (route === "POST /api/speak") return q.speaker.speak(b, b.dir == null ? undefined : await usableDir(b.dir));
+    if (route === "POST /api/speak/cancel") { q.speaker.cancel(); return {}; }
+    if (route === "POST /api/sounds/delete") {
+      try { return { deleted: await q.sounds.remove(b.names) }; } finally { q.speaker.version++; q.changed(); }
+    }
+    if (route === "POST /api/voices") return q.speaker.createVoice(b);
+    if (route === "POST /api/voices/preview") {
+      const gone = new AbortController();
+      res.once("close", () => gone.abort());
+      const { wav, seed } = await q.speaker.preview(b, gone.signal);
+      res.setHeader("x-seed", seed);
+      sendWav(req, res, wav, false);
+      return undefined;
+    }
+    const voice = /^\/api\/voices\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (voice && req.method === "DELETE") { await q.voices.remove(voice); q.changed(); return {}; }
     if (route === "POST /api/refresh") { await q.refresh(); return snapshot(q); }
     if (route === "POST /api/models") { if (typeof b.path !== "string" || !b.path) throw new UserError("Indica il file del modello."); return { id: await q.addModel(b.path, b.backend) }; }
     if (id && req.method === "PATCH") { await q.saveModel(decodeURIComponent(id), b); return snapshot(q); }
@@ -302,13 +337,18 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
         if (!q.autostart) throw new UserError("L'avvio automatico è disponibile solo nell'app installata.", 409);
       }
       const before = q.store.config;
-      if (b.pictures !== undefined && (!b.pictures || typeof b.pictures !== "object" || b.pictures.dir === undefined)) throw new UserError("La cartella delle immagini non è valida.");
-      const dir = b.pictures && (b.pictures.dir === null ? null : await usableDir(b.pictures.dir));
+      const folder = async (v: any, why: string): Promise<string | null | undefined> => {
+        if (v === undefined) return undefined;
+        if (!v || typeof v !== "object" || v.dir === undefined) throw new UserError(why);
+        return v.dir === null ? null : usableDir(v.dir);
+      };
+      const dir = await folder(b.pictures, "La cartella delle immagini non è valida."), heardIn = await folder(b.sounds, "La cartella degli audio non è valida.");
       const wanted = b.agents === undefined ? {} : b.agents;
       if (!wanted || typeof wanted !== "object" || Array.isArray(wanted) || Object.entries(wanted).some(([k, v]) => !AGENTS.includes(k as any) || !v || typeof v !== "object")) throw new UserError("Le opzioni degli agenti non sono valide.");
       await q.store.update((c) => {
-        for (const k of ["port", "modelDirs", "idleMinutes", "agentGuide"] as const) if (b[k] !== undefined) (c as any)[k] = b[k];
-        if (dir !== undefined) { const p = c.pictures; if (p.dir && p.dir !== dir && !p.seen.includes(p.dir)) p.seen.push(p.dir); p.dir = dir === q.gallery.dir ? null : dir; }
+        for (const k of ["port", "modelDirs", "idleMinutes", "agentGuide", "mcp"] as const) if (b[k] !== undefined) (c as any)[k] = b[k];
+        const move = (p: typeof c.pictures, to: string | null | undefined, g: Gallery<any>) => { if (to === undefined) return; if (p.dir && p.dir !== to && !p.seen.includes(p.dir)) p.seen.push(p.dir); p.dir = to === g.dir ? null : to; };
+        move(c.pictures, dir, q.gallery); move(c.sounds, heardIn, q.sounds);
         for (const k of AGENTS) if (wanted[k]) c.agents[k] = { on: wanted[k].on ?? c.agents[k].on, except: wanted[k].except ?? c.agents[k].except };
         for (const [k, v] of Object.entries(b.backends ?? {})) c.backends[k] = typeof v === "string" && v ? { path: v } : {};
       });
@@ -316,6 +356,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
       if (b.autostart !== undefined) try { await q.autostart!.set(b.autostart); } catch (e) { await q.store.update((c) => { Object.assign(c, before); }); throw e; }
       const now = q.store.config;
       if (dir !== undefined) q.studio.version++; // the gallery now covers other folders
+      if (heardIn !== undefined) q.speaker.version++;
       for (const a of agents) if (before.agents[a.id].on && !now.agents[a.id].on) await a.remove();
       if (before.agentGuide && !now.agentGuide) await removeGuide();
       await q.refresh();
@@ -344,6 +385,20 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
         return;
       }
       if (req.method === "POST" && (TEXT_PATHS.has(url.pathname) || IMAGE_PATHS.has(url.pathname))) return await infer(q, req, res, url, waitNoticeMs);
+      if (url.pathname === "/mcp") {
+        await q.ready;
+        if (!q.store.config.mcp) return send(res, 404, apiError("Gli strumenti per altri modelli sono spenti nelle impostazioni.", 404));
+        if (req.method !== "POST") { res.setHeader("allow", "POST"); return send(res, 405, apiError("Solo POST.", 405)); }
+        return await q.mcp.handle(req, res, (await readBody(req)).toString("utf8"), waitNoticeMs);
+      }
+      if (req.method === "POST" && url.pathname === "/v1/audio/speech") {
+        const b = await readObject(req), gone = new AbortController();
+        if (b.response_format !== undefined && b.response_format !== "wav") throw new UserError("Quarry restituisce solo WAV: usa \"response_format\": \"wav\".");
+        res.once("close", () => gone.abort());
+        const wav = await q.speaker.once({ ...b, text: b.input }, gone.signal);
+        if (!res.destroyed) sendWav(req, res, wav, false);
+        return;
+      }
       if (req.method === "GET" && url.pathname === "/v1/models")
         return send(res, 200, { object: "list", data: q.usable().map((m) => ({
           id: m.id, object: "model", created: 0, owned_by: m.backend, name: m.name,
@@ -362,7 +417,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
         if (file.startsWith(root + path.sep) && await fs.stat(file).then((s) => s.isFile(), () => false)) {
           res.writeHead(200, {
             "content-type": `${MIME[path.extname(file)] ?? "application/octet-stream"}; charset=utf-8`, "cache-control": "no-cache",
-            "content-security-policy": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'", "x-content-type-options": "nosniff",
+            "content-security-policy": "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'", "x-content-type-options": "nosniff",
           });
           createReadStream(file).pipe(res);
           return;

@@ -7,8 +7,10 @@ import { configHome, run } from "./core/util.ts";
 
 const q = new Quarry(configHome());
 await q.store.load();
-const pictures = process.platform === "linux" ? await run("xdg-user-dir", ["PICTURES"]) : null;
-if (pictures && path.isAbsolute(pictures)) q.gallery.dir = path.join(pictures, "Quarry");
+for (const [name, shelf] of process.platform === "linux" ? [["PICTURES", q.gallery], ["MUSIC", q.sounds]] as const : []) {
+  const dir = await run("xdg-user-dir", [name]);
+  if (dir && path.isAbsolute(dir)) shelf.dir = path.join(dir, "Quarry");
+}
 const server = createServer(q, { uiDir: path.join(path.dirname(fileURLToPath(import.meta.url)), "ui") });
 let port: number;
 // Take the port first: a second copy must not touch the first one's engine.

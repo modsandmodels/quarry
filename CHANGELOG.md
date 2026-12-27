@@ -2,6 +2,14 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.10.0 - 2026-12-28
+
+- "Voce": texts read aloud with [audio.cpp](https://github.com/0xShug0/audio.cpp), a new optional backend. Made for Ming 3.0 TTS, whose licence allows commercial use. Voices come with the model or are made from a description, and saved ones sound the same in every recording; the same voice, text and seed give the same file.
+- The voice can still change or drop a word now and then: listen before using a recording.
+- Several takes at once, speed without a change of pitch, and the time of every word beside each recording when the Qwen3 aligner is among the models. The same timing warns when the voice seems to have skipped some words.
+- Without the window: `POST /api/speak`, or `POST /v1/audio/speech` as with OpenAI.
+- Quarry's models as tools for other models, over MCP at `/mcp`. Before every single call the caller must check the memory and whether it is itself the loaded model: without that check, which Quarry makes itself, no call goes through. OpenCode connects by itself; there is a switch in the settings.
+
 ## 1.9.0 - 2026-12-26
 
 - "Richieste insieme" in a model's options: how many requests the engine answers at once, for agents that work side by side. Left as it is, every engine starts as before. It is not shown for models that Basalt or Strata only run one request at a time.

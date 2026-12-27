@@ -1,6 +1,7 @@
 /** Everything a backend has to tell Quarry. See docs/backends.md. */
 import type { ModelSizes } from "./sizes.ts";
 
+export type Kind = "text" | "image" | "speech";
 export type OptionValue = string | number | boolean;
 export type Options = Record<string, OptionValue>;
 
@@ -22,7 +23,7 @@ export interface Model {
   name: string;
   path: string;
   backend: string;
-  kind: "text" | "image";
+  kind: Kind;
   options: Options;
   sizeBytes: number;
   /** Largest context the file declares, when it does. */
@@ -34,6 +35,8 @@ export interface Model {
   single?: boolean;
   /** Picture sizes, for image models. */
   sizes?: ModelSizes;
+  /** For voice models: which one it is, the languages it speaks and the voices it brings. */
+  speech?: { family: string; languages: string[]; builtin: { id: string; name: string }[] };
   /** Why the model cannot be loaded, in words for the user. */
   problem?: string;
 }
@@ -83,6 +86,8 @@ export interface Launch {
   args: string[];
   cwd?: string;
   env?: Record<string, string>;
+  /** For engines that only take their settings from a file: written beside config.json at every start and passed after `flag`. */
+  config?: { flag: string; text: string };
 }
 
 export interface Health {
@@ -97,7 +102,7 @@ export interface Backend {
   name: string;
   description: string;
   homepage: string;
-  kind: "text" | "image";
+  kind: Kind;
   /** What to select in the settings: an executable or a folder. */
   locate: "file" | "folder";
   options: OptionSpec[];

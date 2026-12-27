@@ -21,7 +21,7 @@ const output = (m: Model) => Math.min(32000, Math.floor(contextOf(m) / 4));
 const input = (m: Model) => (m.vision ? ["text", "image"] : ["text"]);
 const url = (port: number) => `http://127.0.0.1:${port}/v1`;
 
-export interface Agent { id: AgentId; name: string; found(): Promise<boolean>; sync(models: Model[], port: number): Promise<unknown>; remove(): Promise<unknown> }
+export interface Agent { id: AgentId; name: string; found(): Promise<boolean>; /** `tools`: also offer the models as tools, where the agent can use them. */ sync(models: Model[], port: number, tools: boolean): Promise<unknown>; remove(): Promise<unknown> }
 
 /** Each dsh profile has its own list of changes, which people edit too: only our provider is touched and comments stay. */
 async function dshProfiles(): Promise<string[]> {
