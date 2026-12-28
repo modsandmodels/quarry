@@ -1,6 +1,8 @@
 import "./italian.ts";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { test } from "node:test";
+import { studio } from "./helpers.ts";
 import { pidOf, sessionOf, uidOf } from "../src/core/peer.ts";
 import { freeMiB, readGpus, windowsCards } from "../src/core/system.ts";
 
@@ -30,4 +32,15 @@ test("Linux: il proprietario si trova anche da un altro indirizzo locale o da un
 
 test("schede di questo computer: solo cifre plausibili", async () => {
   for (const g of await readGpus()) assert.ok(g.name && g.totalMiB > 0 && (g.usedMiB === null || (g.usedMiB >= 0 && g.usedMiB <= g.totalMiB)), JSON.stringify(g));
+});
+
+test("un altro programma dello stesso utente è sempre accettato, a ogni connessione", async (t) => {
+  const s = await studio(t, {}), n = 25;
+  const code = `const http=require("http");const one=()=>new Promise((r)=>http.get("${s.base}/api/status",{agent:false},(x)=>{x.resume();r(x.statusCode)}).on("error",(e)=>r(e.code)));(async()=>{const a=Date.now(),first=await one(),b=Date.now(),rest=[];for(let i=0;i<${n};i++)rest.push(await one());const c=Date.now(),many=await Promise.all(Array.from({length:${n}},one));console.log(JSON.stringify({codes:[...new Set([first,...rest,...many])],firstMs:b-a,eachMs:(c-b)/${n}}))})()`;
+  const p = spawn(process.execPath, ["-e", code]);
+  let out = "", err = "";
+  p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { err += d; });
+  await new Promise((r) => p.once("close", r));
+  t.diagnostic(out.trim());
+  assert.deepEqual(JSON.parse(out || JSON.stringify(err)).codes, [200]);
 });

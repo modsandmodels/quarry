@@ -76,8 +76,10 @@ test("il motore muore durante la risposta: errore chiaro e ricarica alla richies
   assert.equal(st.status, 200);
   assert.match(st.text, /"server_error"/);
   await until(() => s.q.engine.state.inFlight === 0);
+  await until(() => s.q.engine.state.status === "error"); // the connection drops a moment before the process is gone
   await fs.writeFile(path.join(s.dir, "a.fake"), "{}");
-  assert.equal((await s.chat("a")).json.from, "a");
+  const back = await s.chat("a");
+  assert.equal(back.json.from, "a", back.text);
 });
 
 test("client che se ne va: la coda e il motore si liberano", async (t) => {
