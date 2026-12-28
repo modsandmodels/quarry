@@ -36,7 +36,7 @@ export interface Model {
   /** Picture sizes, for image models. */
   sizes?: ModelSizes;
   /** For voice models: which one it is, the languages it speaks and the voices it brings. */
-  speech?: { family: string; languages: string[]; builtin: { id: string; name: string }[] };
+  speech?: { family: string; languages: string[]; builtin: { id: string; name: string }[]; /** Acts out [stage directions]. */ cues: boolean };
   /** Why the model cannot be loaded, in words for the user. */
   problem?: string;
 }

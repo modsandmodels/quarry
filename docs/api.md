@@ -77,7 +77,7 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 
 | Request | Body |
 | --- | --- |
-| `POST /api/speak` | `{"text", "voice", "seed", "speed", "takes", "language", "model", "dir"}`; only `text` is required. Answers when done with `{"names", "files", "error", "note"}`. The same voice, text, seed and speed give the same recording; further takes use the seeds that follow. |
+| `POST /api/speak` | `{"text", "voice", "seed", "speed", "takes", "language", "model", "dir"}`; only `text` is required. Answers when done with `{"names", "files", "error", "note"}`. The same voice, text, seed and speed give the same recording; further takes use the seeds that follow. Speed 1 is the pace of the voice's own recording. |
 | `POST /api/speak/cancel` | Finishes the take under way and drops it. Those before it stay. |
 | `GET /api/sounds`, `GET /api/sounds/NAME` | The recordings with their details, and one recording. `info.words` holds the start and end of each word, in seconds, when an aligner is among the models. |
 | `POST /api/sounds/delete` | `{"names"}`. The desktop app moves them to the bin. |
@@ -85,7 +85,7 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `POST /api/voices` | `{"name", "description", "seed"}`. Keeps that voice. |
 | `GET /api/voices/ID`, `DELETE /api/voices/ID` | Hear a saved voice, or remove it. |
 
-The state lists saved voices in `voices`; a voice model has `speech` with its `languages` and `builtin` voices. `speaking` is the job under way and `spoken` the last result.
+The state lists saved voices in `voices`; a voice model has `speech` with its `languages`, its `builtin` voices and `cues`. When `cues` is true the text can say how to act, in square brackets and in English: `[nervous] Who is there? [whispering] Nobody.` Directions are never read aloud, and models without `cues` do not see them. `speaking` is the job under way and `spoken` the last result.
 
 ## Tools for other models
 

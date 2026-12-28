@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -6,7 +6,7 @@ import type { Lease } from "./engine.ts";
 import type { Quarry } from "./quarry.ts";
 import { type Model, UserError } from "./types.ts";
 import { writeAtomic } from "./util.ts";
-import { SAMPLE, SPEECH, type Voice } from "./voices.ts";
+import { SAMPLE, SPEECH, spoken, type Voice } from "./voices.ts";
 import { readWav, seconds, stretch, writeWav } from "./wav.ts";
 
 export interface Word { word: string; start: number; end: number }
@@ -19,6 +19,11 @@ export interface SpeechResult { id: number; names: string[]; files: string[]; er
 interface Wanted { model: Model; text: string; language: string; seed: number; speed: number; voice: { id: string; name: string; saved: Voice | null } }
 
 const MAX_TEXT = 5000;
+
+function seedOf(seed: unknown = randomInt(2 ** 31)): number {
+  if (!Number.isSafeInteger(seed) || (seed as number) < 0 || (seed as number) > 2 ** 31) throw new UserError("Il seme deve essere un numero intero tra 0 e 2147483648.");
+  return seed as number;
+}
 
 /** One request to the engine. No time limit of its own: a long text takes what it takes. */
 function post(lease: Lease, route: string, type: string, body: Buffer, signal?: AbortSignal): Promise<Buffer> {
@@ -83,13 +88,13 @@ export class Speaker {
   /** What was asked, checked and completed. Nothing is generated yet. */
   private wanted(b: any): Wanted {
     const model = this.model(b.model), traits = SPEECH[model.speech!.family]!, text = typeof b.text === "string" ? b.text.trim() : "";
-    if (!text) throw new UserError("Scrivi il testo da leggere.");
+    if (!spoken(text)) throw new UserError("Scrivi il testo da leggere.");
     if (text.length > MAX_TEXT) throw new UserError(`Il testo può avere al massimo ${MAX_TEXT} caratteri.`);
-    const speed = b.speed ?? 1, language = b.language ?? "en", seed = b.seed ?? randomInt(2 ** 31);
+    const speed = b.speed ?? 1, language = b.language ?? "en", seed = seedOf(b.seed);
     if (typeof speed !== "number" || !(speed >= 0.5 && speed <= 2)) throw new UserError("La velocità deve essere tra 0,5 e 2.");
     if (typeof language !== "string" || !Object.hasOwn(traits.languages, language)) throw new UserError(`${model.name} parla solo: ${Object.keys(traits.languages).join(", ")}.`);
-    if (!Number.isSafeInteger(seed) || seed < 0 || seed > 2 ** 31) throw new UserError("Il seme deve essere un numero intero tra 0 e 2147483648.");
-    const saved = this.q.voices.list, id = b.voice ?? saved[0]?.id ?? traits.builtin[0]!.id;
+    const saved = this.q.voices.list, id = b.voice || (saved[0] ?? traits.builtin[0])?.id;
+    if (!id) throw new UserError(`${model.name} non ha voci sue: creane prima una dalla descrizione.`);
     const own = saved.find((v) => v.id === id), built = traits.builtin.find((v) => v.id === id);
     if (!own && !built) throw new UserError(`Voce "${id}" non trovata. Disponibili: ${[...saved, ...traits.builtin].map((v) => v.id).join(", ")}.`, 404);
     return { model, text, language, seed, speed, voice: { id, name: (own ?? built)!.name, saved: own ?? null } };
@@ -109,10 +114,17 @@ export class Speaker {
     return file;
   }
 
-  private async say(lease: Lease, w: Wanted, signal?: AbortSignal): Promise<{ wav: Buffer; plain: Buffer }> {
-    const v = w.voice.saved, how = { voice_ref: v ? this.q.voices.file(v.id) : await this.included(lease, w, signal), reference_text: v?.text ?? SAMPLE };
-    const plain = await post(lease, "/v1/audio/speech", "application/json", Buffer.from(JSON.stringify({ model: "voice", input: w.text, language: w.language, seed: w.seed, ...how })), signal);
-    return { wav: writeWav(stretch(readWav(plain), w.speed)), plain };
+  /** `plain` is what the engine said; `wav` is that, `rate` times faster. */
+  private async say(lease: Lease, w: Wanted, signal?: AbortSignal): Promise<{ wav: Buffer; plain: Buffer; rate: number }> {
+    const v = w.voice.saved, { pace, cues, options } = SPEECH[w.model.speech!.family]!, file = v ? this.q.voices.file(v.id) : await this.included(lease, w, signal);
+    // A model that follows the pace of the recording is given a faster one: it then acts faster, and what it says is
+    // left as it is. Beyond twice as fast a recording is no longer clear, and the rest is done afterwards.
+    const lead = pace ? Math.min(2, pace * w.speed) : 1, rate = pace ? (pace * w.speed) / lead : w.speed, own = lead === 1 ? null : path.join(this.q.voices.dir, "included", `${randomUUID()}.wav`);
+    try {
+      if (own) { await fs.mkdir(path.dirname(own), { recursive: true }); await fs.writeFile(own, writeWav(stretch(readWav(await fs.readFile(file)), lead))); }
+      const plain = await post(lease, "/v1/audio/speech", "application/json", Buffer.from(JSON.stringify({ model: "voice", input: cues ? w.text : spoken(w.text), language: w.language, seed: w.seed, voice_ref: own ?? file, reference_text: v?.text ?? SAMPLE, ...(options ? { options } : {}) })), signal);
+      return { wav: writeWav(stretch(readWav(plain), rate)), plain, rate };
+    } finally { if (own) await fs.rm(own, { force: true }); }
   }
 
   /** One recording, not kept: for programs that speak OpenAI's language. */
@@ -126,11 +138,11 @@ export class Speaker {
     const model = this.model(b.model), description = typeof b.description === "string" ? b.description.trim() : "";
     if (!description) throw new UserError("Descrivi la voce.");
     if (description.length > 600) throw new UserError("La descrizione può avere al massimo 600 caratteri.");
-    const { seed } = this.wanted({ model: model.id, text: SAMPLE, seed: b.seed }), lease = await this.q.engine.acquire(model.id, signal);
+    const seed = seedOf(b.seed), { cues, drawl = 1 } = SPEECH[model.speech!.family]!, lease = await this.q.engine.acquire(model.id, signal);
     try {
-      const wav = await post(lease, "/v1/audio/speech", "application/json", Buffer.from(JSON.stringify({ model: "voice", input: SAMPLE, language: "en", seed, options: { template_name: "voice_design", instruct: description } })), signal);
-      readWav(wav);
-      return { wav, seed, description, model };
+      const wav = await post(lease, "/v1/audio/speech", "application/json", Buffer.from(JSON.stringify({ model: "voice", language: "en", seed, ...(cues ? { input: `[${description.replace(/[[\]\s]+/g, " ").trim()}] ${SAMPLE}` } : { input: SAMPLE, options: { template_name: "voice_design", instruct: description } }) })), signal);
+      const heard = readWav(wav);
+      return { wav: drawl === 1 ? wav : writeWav(stretch(heard, drawl)), seed, description, model };
     } finally { lease.release(); }
   }
   preview(b: any, signal: AbortSignal) { return this.invent(b, signal); }
@@ -178,9 +190,9 @@ export class Speaker {
         this.current = { ...this.current!, take: i + 1 };
         this.q.changed();
         // The next versions come from the next seeds, so that each can be made again on its own.
-        const began = Date.now(), one = { ...w, seed: (w.seed + i) % 2 ** 31 }, { wav, plain } = await this.say(lease, one);
+        const began = Date.now(), one = { ...w, seed: (w.seed + i) % 2 ** 31 }, { wav, plain, rate } = await this.say(lease, one);
         if (this.stop) break;
-        const words = lease.model.options.aligner ? await this.words(lease, one, plain).catch((e) => { notes.add(`Non ho i tempi delle parole: ${(e as Error).message}`); return undefined; }) : undefined;
+        const words = lease.model.options.aligner ? await this.words(lease, one, plain, rate).catch((e) => { notes.add(`Non ho i tempi delle parole: ${(e as Error).message}`); return undefined; }) : undefined;
         const lost = words && skipped(words, w.speed);
         if (lost) notes.add(`Con il seme ${one.seed} forse mancano delle parole, vicino a "${lost}": riascolta o prova un altro seme.`);
         const info: SoundInfo = {
@@ -197,11 +209,11 @@ export class Speaker {
     } finally { lease.release(); }
   }
 
-  private async words(lease: Lease, w: Wanted, wav: Buffer): Promise<Word[]> {
-    const { type, body } = form({ model: "words", language: SPEECH[w.model.speech!.family]!.languages[w.language]!, text: w.text }, wav);
+  private async words(lease: Lease, w: Wanted, wav: Buffer, rate: number): Promise<Word[]> {
+    const { type, body } = form({ model: "words", language: SPEECH[w.model.speech!.family]!.languages[w.language]!, text: spoken(w.text) }, wav);
     const list = JSON.parse((await post(lease, "/v1/audio/alignments", type, body)).toString("utf8")).words;
     if (!Array.isArray(list) || !list.length || !list.every((x) => typeof x?.word === "string" && Number.isFinite(x.start) && Number.isFinite(x.end))) throw new UserError("risposta imprevista dell'allineatore.");
-    const ms = (n: number) => Math.round((n / w.speed) * 1000) / 1000; // measured before the speed was changed
+    const ms = (n: number) => Math.round((n / rate) * 1000) / 1000; // measured before the speed was changed
     return list.map((x) => ({ word: x.word, start: ms(x.start), end: ms(x.end) }));
   }
 }

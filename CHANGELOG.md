@@ -2,6 +2,13 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.11.0 - 2026-12-28
+
+- [Drama 3](https://huggingface.co/fishaudio/drama-3) in "Voce": it acts. Say how in square brackets, `[whispering]` or `[angry, shouting]`, where the delivery changes. It speaks Italian too. Its licence allows commercial use below USD 500,000 of yearly revenue: read it before using it.
+- Directions are never read aloud: models that cannot act do not see them.
+- A voice keeps its pace from one model to another: speed 1 is the pace of its own recording. For models that follow that recording, speed changes how fast they act instead of squeezing the finished audio.
+- A model without voices of its own says so, and asks for one to be made first.
+
 ## 1.10.0 - 2026-12-28
 
 - "Voce": texts read aloud with [audio.cpp](https://github.com/0xShug0/audio.cpp), a new optional backend. Made for Ming 3.0 TTS, whose licence allows commercial use. Voices come with the model or are made from a description, and saved ones sound the same in every recording; the same voice, text and seed give the same file.

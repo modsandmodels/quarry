@@ -12,6 +12,17 @@ export interface SpeechTraits {
   /** Voices that come with the model. */
   builtin: { id: string; name: string }[];
   session?: Record<string, string>;
+  /** Sent with every request. */
+  options?: Record<string, number>;
+  /** Reads [stage directions] and acts them out. The others would say them aloud, so they never see them. */
+  cues?: true;
+  /**
+   * Its pace follows the recording of the voice, only slower. The recording is played to it this much faster, so that
+   * at speed 1 a voice talks as in its recording, whatever the model.
+   */
+  pace?: number;
+  /** How much slower than the others it speaks when it makes up a voice: the recording kept is that much faster. */
+  drawl?: number;
 }
 
 /** Voice models Quarry knows how to drive, by audio.cpp family. The options differ from one to the next: see docs/models of audio.cpp. */
@@ -22,6 +33,19 @@ export const SPEECH: Record<string, SpeechTraits> = {
     // With the cache on, the same voice and seed do not give the same recording twice.
     session: { "ming3_tts.reference_cache": "false" },
   },
+  fish_drama3: {
+    languages: { en: "English", it: "Italian", de: "German", es: "Spanish", fr: "French", ja: "Japanese", ko: "Korean", pt: "Portuguese", zh: "Chinese" },
+    builtin: [],
+    // With all the experts in RAM it still talks faster than real time, and takes about 7 GB of video memory.
+    session: { moe_cpu_expert_layers: "40" },
+    // Longer pieces than usual, or a direction would be forgotten at the next one; short enough for its memory.
+    options: { text_chunk_size: 400, max_tokens: 1536 },
+    cues: true,
+    // Measured on seven texts with seven voices against Ming: 0.98 times its length on average, 0.90 to 1.19.
+    pace: 1.6,
+    // The same words take it 8.9 s on average in 18 new voices, and Ming 7.55 s in 8.
+    drawl: 1.18,
+  },
 };
 
 /** A voice made from a description. The recording is the voice: every later one is asked to sound like it. */
@@ -29,6 +53,9 @@ export interface Voice { id: string; name: string; description: string; /** What
 
 /** Said by every new voice: long enough to hold its tone, short enough to leave the model room for the rest. */
 export const SAMPLE = "Good evening. I was not expecting anyone today, so take your time. The room is ready, and the evening is quiet.";
+
+/** The words to be said, without the stage directions. */
+export const spoken = (text: string): string => text.replace(/\[[^\]\n]*\]|<\/?(?:whisper|emphasis|soft|fast|slow|stress|forceful)>/g, " ").replace(/[^\S\n]+/g, " ").trim();
 
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 

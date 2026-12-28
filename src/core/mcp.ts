@@ -41,7 +41,7 @@ export const TOOLS = [
   {
     name: "quarry_speak", title: "Read a text aloud", annotations: { destructiveHint: false, openWorldHint: false },
     description: `Read a text aloud with a local voice model and get the paths of the WAV files, with the time of every word beside each one (file.wav.json) when the aligner is installed. The same voice, seed and speed give the same recording again. ${RULE}`,
-    inputSchema: { type: "object", properties: { pass, model: model("a voice model"), text: { type: "string", description: "Write numbers and abbreviations out in words." }, voice: { type: "string", description: "Id of one of the model's voices." }, language: { type: "string", description: "Language code, en if left out." }, speed: { type: "number", minimum: 0.5, maximum: 2 }, seed: { type: "integer", minimum: 0 }, takes: { type: "integer", minimum: 1, maximum: 8, description: "Different versions of the same text." }, dir: { type: "string", description: "Existing folder to save in, full path. Leave out for the usual one." }, unload_me: unload }, required: ["pass", "model", "text"] },
+    inputSchema: { type: "object", properties: { pass, model: model("a voice model"), text: { type: "string", description: "Write numbers and abbreviations out in words. If the model has stage_directions, say how to act in square brackets, in English, where it changes: [whispering], [angry, shouting], [laughing]. They are not read aloud." }, voice: { type: "string", description: "Id of one of the model's voices." }, language: { type: "string", description: "Language code, en if left out." }, speed: { type: "number", minimum: 0.5, maximum: 2 }, seed: { type: "integer", minimum: 0 }, takes: { type: "integer", minimum: 1, maximum: 8, description: "Different versions of the same text." }, dir: { type: "string", description: "Existing folder to save in, full path. Leave out for the usual one." }, unload_me: unload }, required: ["pass", "model", "text"] },
   },
 ];
 const INSTRUCTIONS = "Quarry runs AI models on this computer, one at a time, on hardware the user is also using. Before every single call to quarry_ask, quarry_draw or quarry_speak you must call quarry_check: it checks the free memory and whether you are yourself the model loaded in Quarry, and gives the pass that the call needs.";
@@ -106,7 +106,7 @@ export class Mcp {
       models: q.usable().map((m) => ({
         id: m.id, name: m.name, kind: m.kind, size_gib: gib(m.sizeBytes / 2 ** 20),
         ...(m.kind === "text" ? { context: contextOf(m), images: m.vision === true } : {}), ...(m.sizes ? { sizes: m.sizes.shown, prompt_in_english: m.sizes.framed === true } : {}),
-        ...(m.speech ? { languages: m.speech.languages, voices: [...q.voices.list.map((v) => ({ id: v.id, name: v.name, description: v.description })), ...m.speech.builtin.map((v) => ({ id: v.id, name: v.name }))] } : {}),
+        ...(m.speech ? { languages: m.speech.languages, stage_directions: m.speech.cues, voices: [...q.voices.list.map((v) => ({ id: v.id, name: v.name, description: v.description })), ...m.speech.builtin.map((v) => ({ id: v.id, name: v.name }))] } : {}),
       })),
     };
     if (a.model === undefined) return { ...out, next: "To call a model, check again with its id in `model`: you will get the pass." };

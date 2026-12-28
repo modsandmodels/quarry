@@ -8,7 +8,7 @@ Run and switch local language models from one small desktop app, with any engine
 - **Download from Hugging Face.** Search, choose a version, pause and resume. Every file is checked against its SHA-256.
 - **Coding agents.** One table decides which models OpenCode, [dsh](https://github.com/deepseek-ai/deepseek-harness) and [pi](https://github.com/earendil-works/pi) see. An optional [skill](docs/api.md#pictures-and-downloads) teaches agents to manage Quarry themselves.
 - **Images.** Progress with a time estimate, and a gallery where pictures can be edited, every version kept.
-- **Voices.** Texts read aloud, with voices made from a description that stay the same from one recording to the next.
+- **Voices.** Texts read aloud, with voices made from a description that stay the same from one recording to the next, and directions such as `[whispering]` for models that can act.
 - **Models as tools.** An [MCP server](docs/api.md#tools-for-other-models) lets other models use yours, after checking memory and what is loaded every time.
 - **OpenCode built in.** Your models appear in [OpenCode](docs/opencode.md), with live metrics in OpenCode Desktop.
 

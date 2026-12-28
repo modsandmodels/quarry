@@ -202,7 +202,7 @@ export class Quarry {
     return {
       id: m.id, path: m.path, name: m.name ?? path.basename(m.path).replace(/(-00001-of-\d+)?\.\w+$/, ""), backend: b?.id ?? m.backend ?? "",
       kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, moe: info.moe, vision, ...(info.architecture && b?.single?.test(info.architecture) ? { single: true } : {}), ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
-      ...(speech ? { speech: { family: info.audio!, languages: Object.keys(speech.languages), builtin: speech.builtin } } : {}),
+      ...(speech ? { speech: { family: info.audio!, languages: Object.keys(speech.languages), builtin: speech.builtin, cues: speech.cues === true } } : {}),
       problem: info.problem ?? (b?.kind === "speech" && !speech ? `Quarry non sa usare questo modello audio${info.audio ? ` (${info.audio})` : ""}.` : undefined) ?? (b ? undefined : "Nessun backend legge questo formato."),
     };
   }

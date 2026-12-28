@@ -19,7 +19,7 @@ const field = (name: string) => $<HTMLFormElement>("speak").elements.namedItem(n
 export function voice() {
   const s = state!, list = models(), d = s.speaking;
   put("view", `<h2>Voce</h2><form id="speak"><div class="form">${list.length > 1 ? `<label class="wide">Modello<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>` : ""}
-  <label class="wide">Testo<textarea name="text" rows="5" maxlength="5000" required></textarea><span class="dim small">Scrivi numeri e sigle in lettere: li legge meglio.</span></label>
+  <label class="wide">Testo<textarea name="text" rows="5" maxlength="5000" required></textarea><span class="dim small" id="textHint"></span></label>
   <label>Voce<select name="voice"></select></label><label>Lingua<select name="language"></select></label>
   <label>Velocità<input name="speed" type="number" min="0.5" max="2" step="0.05" required></label><label>Versioni<input name="takes" type="number" min="1" max="8" step="1" required></label>
   <label>Seme<input name="seed" type="number" min="0" max="2147483647" step="1" placeholder="A caso"><span class="dim small">Stessa voce, stesso testo e stesso seme danno lo stesso audio.</span></label></div>
@@ -51,6 +51,7 @@ function fill() {
     if (el.selectedIndex < 0) el.selectedIndex = 0;
   };
   const group = (label: string, l: { id: string; name: string }[]) => (l.length ? `<optgroup label="${label}">${l.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join("")}</optgroup>` : "");
+  $("textHint").textContent = `Scrivi numeri e sigle in lettere: li legge meglio.${m.speech?.cues ? " Tra parentesi quadre, in inglese, come recitare: [whispering], [angry, shouting]." : ""}`;
   put(voices, group("Create da te", mine) + group("Del modello", m.speech?.builtin ?? []), draft.voice);
   put(languages, (m.speech?.languages ?? []).map((l) => `<option value="${esc(l)}">${esc(LANGUAGES[l] ?? l)}</option>`).join(""), draft.language ?? "en");
 }

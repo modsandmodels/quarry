@@ -4,14 +4,15 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { readWav, seconds, stretch, writeWav } from "../src/core/wav.ts";
 import { skipped } from "../src/core/speech.ts";
+import { SAMPLE, spoken } from "../src/core/voices.ts";
 import { audioGguf, studio, until } from "./helpers.ts";
 
 const skip = process.platform === "win32"; // the stand-in is a script, which Windows cannot start directly
-export async function voices(t: TestContext, how: object = {}, aligner = true) {
+export async function voices(t: TestContext, how: object = {}, aligner = true, family = "ming3_tts") {
   const s = await studio(t, { testo: {} }), bin = path.join(s.home, "audio"), dir = path.join(s.home, "voci");
   await fs.mkdir(bin); await fs.mkdir(dir);
   await fs.writeFile(path.join(bin, "audiocpp_server"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(import.meta.dirname, "fake-audio.mjs")}" "$@"\n`, { mode: 0o755 });
-  await fs.writeFile(path.join(dir, "ming.gguf"), audioGguf("ming3_tts"));
+  await fs.writeFile(path.join(dir, "ming.gguf"), audioGguf(family));
   await fs.writeFile(path.join(dir, "ming.gguf.how"), JSON.stringify(how));
   await fs.writeFile(path.join(dir, "altro.gguf"), audioGguf("kokoro_tts"));
   if (aligner) await fs.writeFile(path.join(dir, "forced-aligner.gguf"), audioGguf("qwen3_forced_aligner"));
@@ -90,6 +91,34 @@ test("voce creata da una descrizione: stesso seme all'anteprima e al salvataggio
   assert.equal((await s.call("/api/voices/..%2Fconfig", {}, "DELETE")).status, 404);
   assert.equal((await s.call(`/api/voices/${v.id}`, {}, "DELETE")).status, 200);
   assert.deepEqual(await fs.readdir(path.join(s.home, "voices")), []);
+});
+
+test("indicazioni di recitazione: mai lette, il resto del testo non cambia", () => {
+  assert.equal(spoken("[nervous] Who is there?\n[whispering, slow] <whisper>Nobody.</whisper> 3 < 5"), "Who is there?\n Nobody. 3 < 5");
+  assert.equal(spoken("[only this]"), "");
+});
+
+test("voce che recita: indicazioni solo a chi le capisce, stesso ritmo con ogni modello", { skip }, async (t) => {
+  const s = await voices(t, {}, true, "fish_drama3"), text = "[nervous] one two [whispering] three", m = (await s.call("/api/state")).json.models[0];
+  assert.deepEqual([m.speech.cues, m.speech.languages.includes("it")], [true, true]);
+  const none = await s.speak({ text });
+  assert.equal(none.status, 400); assert.match(none.text, /creane prima una/);
+  const v = (await s.call("/api/voices", { name: "Ospite", description: "A calm [dry] man.", seed: 3 })).json;
+  assert.deepEqual([s.requests()[0].input, s.requests()[0].options], [`[A calm dry man.] ${SAMPLE}`, undefined]);
+  for (const [speed, long] of [[1, 1], [1.25, 1], [2, 1 / 1.6]] as const) {
+    const r = await s.speak({ text, speed, seed: 5 }), info = (await s.call("/api/sounds")).json.items.find((i: any) => r.json.names.includes(i.name)).info, q = s.requests().at(-1);
+    assert.deepEqual([r.json.error, q.input, q.options], [null, text, { text_chunk_size: 400, max_tokens: 1536 }]);
+    assert.ok(Math.abs(q.ref_s - 1 / 1.18 / Math.min(2, 1.6 * speed)) < 0.02, `voce a ${speed}: ${q.ref_s}`); // the recording is what gets faster
+    assert.ok(Math.abs(info.duration_s - long) < 0.02, `durata a ${speed}: ${info.duration_s}`);
+    assert.deepEqual(info.words.map((w: any) => w.word), ["one", "two", "three"]);
+    assert.ok(Math.abs(info.words[2].end - long) < 0.02);
+  }
+  assert.deepEqual(await fs.readdir(path.join(s.home, "voices", "included")), []); // nothing left behind
+  const ming = await voices(t);
+  await ming.speak({ text });
+  assert.equal(ming.requests().at(-1).input, "one two three");
+  assert.equal((await ming.speak({ text: "[laughing]" })).status, 400);
+  assert.ok(v.id);
 });
 
 test("voce: richieste sbagliate, motore che fallisce o muore, senza allineatore", { skip }, async (t) => {

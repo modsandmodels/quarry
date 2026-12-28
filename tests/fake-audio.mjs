@@ -17,7 +17,7 @@ http.createServer(async (req, res) => {
     if (!raw.includes("RIFF") || get("model") !== "words" || get("language") !== "English") return json({ error: { message: "richiesta sbagliata" } }, 400);
     return json({ words: get("text").split(" ").map((word, i) => ({ word, start: i / 3, end: (i + 1) / 3, confidence: 0 })) });
   }
-  const b = JSON.parse(raw); console.log(`request ${JSON.stringify(b)}`);
+  const b = JSON.parse(raw); if (b.voice_ref) b.ref_s = (readFileSync(b.voice_ref).length - 44) / 88200; console.log(`request ${JSON.stringify(b)}`);
   if (how.die) return process.exit(3);
   if (how.fail) return json({ error: { message: "testo non valido" } }, 400);
   await new Promise((r) => setTimeout(r, how.ms ?? 0));
