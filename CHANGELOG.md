@@ -2,6 +2,11 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.12.2 - 2026-12-28
+
+- The project lives at `modsandmodels/quarry`: the app looks for new versions there.
+- The README shows every page, and says how Quarry was made and what has not been tried yet.
+
 ## 1.12.1 - 2026-12-28
 
 Corrections from a review of the whole app.

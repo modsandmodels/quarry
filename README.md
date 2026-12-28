@@ -1,20 +1,46 @@
 # Quarry
 
-Run and switch local language models from one small desktop app, with any engine, on Linux and Windows.
+Run and switch local AI models from one small desktop app, with any engine, on Linux and Windows. In English and Italian.
+
+> **Written with AI, shaped by daily use.** The code is written by AI. What it does, and what gets fixed, comes from using it every day. [How it was made](#how-it-was-made) says what that means for you.
+
+![The Models page: three models, each with its engine, size and context](docs/images/models.jpg)
+
+## What it does
+
+### Models, one address
+
+Quarry serves one OpenAI-compatible address. The first message to a model loads it and unloads the previous one, so you change model from the program you are already using. Prompt and decode speed, expert hits, VRAM and RAM come from the engine and the system: what an engine does not report is shown as not available, never guessed.
+
+### Any engine, kept up to date
+
+[llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [audio.cpp](https://github.com/0xShug0/audio.cpp) install in a click, with the package that suits your graphics card. [Strata](https://github.com/Niko1221/Strata) works too, after its own setup. Paste a GitHub address to add a fork, or [a new engine](docs/backends.md#adding-one-from-github). Read what changed before each update, and go back if you need to.
 
 ![The Engines page: llama.cpp is installed, the others are one click away](docs/images/engines.jpg)
 
-- **Pick a model anywhere.** Quarry serves one OpenAI-compatible address. The first message to a model loads it and unloads the previous one.
-- **Any engine, kept up to date.** [llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [audio.cpp](https://github.com/0xShug0/audio.cpp) install in a click, with the package that suits your graphics card. [Strata](https://github.com/Niko1221/Strata) works too. Paste a GitHub address to add a fork, or [a new engine](docs/backends.md#adding-one-from-github), and read what changed before each update.
-- **Measured numbers only.** Prompt and decode speed, expert hits, VRAM and RAM come from the engine and the system. What an engine does not report is shown as not available.
-- **Download from Hugging Face.** Search, choose a version, pause and resume. Every file is checked against its SHA-256, and licences with conditions are pointed out.
-- **Coding agents.** One table decides which models OpenCode, [dsh](https://github.com/deepseek-ai/deepseek-harness) and [pi](https://github.com/earendil-works/pi) see. An optional [skill](docs/api.md#pictures-and-downloads) teaches agents to manage Quarry themselves.
-- **Images.** Progress with a time estimate, and a gallery where pictures can be edited, every version kept.
-- **Voices.** Texts read aloud, with voices made from a description that stay the same from one recording to the next, and directions such as `[whispering]` for models that can act.
-- **Models as tools.** An [MCP server](docs/api.md#tools-for-other-models) lets other models use yours, after checking memory and what is loaded every time.
-- **OpenCode built in.** Your models appear in [OpenCode](docs/opencode.md), with live metrics in OpenCode Desktop.
+### Models from Hugging Face
 
-In English and Italian.
+Search, see which versions fit in your memory, pause and resume. Every file is checked against its SHA-256, and licences with conditions are pointed out.
+
+![The Get models page: a search, and the versions of one model with what fits in VRAM](docs/images/get-models.jpg)
+
+### Images
+
+Progress with a time estimate, and a gallery where pictures can be edited, every version kept.
+
+![The Images page: the prompt, the time it will take, and a gallery of three pictures](docs/images/images.jpg)
+
+### Voices
+
+Texts read aloud, with voices made from a description that stay the same from one recording to the next. Models that can act follow directions such as `[whispering]`. Four voices are included.
+
+![The Voice page: text, voice, language and speed, with the recordings below](docs/images/voice.jpg)
+
+### For your agents
+
+- One table decides which models [OpenCode](docs/opencode.md), [dsh](https://github.com/deepseek-ai/deepseek-harness) and [pi](https://github.com/earendil-works/pi) see. OpenCode Desktop also shows live metrics.
+- An [MCP server](docs/api.md#tools-for-other-models) lets other models use yours, after checking memory and what is loaded every time.
+- A [skill](docs/api.md#pictures-and-downloads) teaches coding agents to manage Quarry themselves. It is installed by default, and [can be turned off](docs/api.md).
 
 ## Start
 
@@ -41,6 +67,17 @@ Closing the window leaves Quarry in the tray, so other programs keep working. Qu
 - VRAM is read on NVIDIA and AMD cards, and on Intel cards as far as the system tells. On Windows, with several AMD or Intel cards, only the total is known.
 - Quarry goes online only to look for new versions on GitHub, once a day, which you can turn off, and when you search for models, open or add an engine, sign in to Hugging Face or download. Nothing you write to a model leaves your computer.
 - Settings are in `~/.config/quarry` (Linux) or `%APPDATA%\Quarry` (Windows).
+
+## How it was made
+
+Quarry started as a tool for one person's computer, to switch between large local models without editing scripts, and is used there every day. It is young: the first version is from December 2026.
+
+- **The code is written by AI**, almost all of it by Claude. A person decides what it should do, uses it, and sends back what does not work. Do not assume that somebody has read every line.
+- **Checks.** Over a hundred automatic tests run on Linux and on Windows, with stand-ins for the engines. Other AI models reviewed the code, and what they found was verified before fixing it. The [changelog](CHANGELOG.md) tells what was wrong.
+- **Used for real:** on one Linux computer with an NVIDIA card, with Basalt, stable-diffusion.cpp and audio.cpp.
+- **Not tried by hand yet:** AMD and Intel cards; Windows, where only the tests have run; building a real fork from its sources. macOS has no package.
+
+If something does not work on your computer, [say so](https://github.com/modsandmodels/quarry/issues): that is how the rest got fixed.
 
 ## Develop
 
