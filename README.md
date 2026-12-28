@@ -3,6 +3,8 @@
 Run and switch local AI models from one small desktop app, with any engine, on Linux and Windows. In English and Italian.
 
 > **Written with AI, shaped by daily use.** The code is written by AI. What it does, and what gets fixed, comes from using it every day. [How it was made](#how-it-was-made) says what that means for you.
+>
+> **Really tested on Linux only.** On Windows the automatic tests pass, but nobody has used it there yet.
 
 ![The Models page: three models, each with its engine, size and context](docs/images/models.jpg)
 
