@@ -38,7 +38,7 @@ else {
   const q = new Quarry(configHome());
   q.gallery.dir = path.join(app.getPath("pictures"), "Quarry");
   q.sounds.dir = path.join(app.getPath("music"), "Quarry");
-  q.voices.shipped = path.join(dist, "voices");
+  q.voices.shipped = path.join(app.isPackaged ? process.resourcesPath : dist, "voices");
   q.gallery.trash = q.sounds.trash = (file) => shell.trashItem(file);
   if (app.isPackaged) {
     const login = { path: process.execPath, args: ["--hidden"] };

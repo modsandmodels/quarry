@@ -123,6 +123,8 @@ export interface Backend {
   prefer?: Accel[];
   /** How to build it with cmake, for copies that publish no packages. */
   build?: { target: string; cuda?: string[]; vulkan?: string[] };
+  /** The JSON file that describes it, for those added. */
+  file?: string;
   /** The built-in engine it works like: itself, for that one. */
   like?: string;
   /** Added by the user, as a file in the backends folder. */

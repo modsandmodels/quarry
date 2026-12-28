@@ -1,18 +1,19 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fromManifest } from "./backends/manifest.ts";
 import { builtin } from "./backends/index.ts";
 import { exe } from "./backends/shared.ts";
-import { fetchVerified } from "./fetch-file.ts";
+import { fetchVerified, present } from "./fetch-file.ts";
 import { type Commit, GitHub, type Release, repoOf } from "./github.ts";
 import { decimal, t } from "./i18n.ts";
 import { type Accel, type Asset, type Hardware, type Package, packagesFor, rankOf } from "./packages.ts";
 import type { Quarry } from "./quarry.ts";
 import { type Backend, UserError } from "./types.ts";
-import { unpack } from "./unpack.ts";
-import { configHome, isExecutable, isWindows, run, which, writeAtomic } from "./util.ts";
+import { contained, unpack } from "./unpack.ts";
+import { configHome, isExecutable, isWindows, run, which } from "./util.ts";
 
 /** What Quarry itself put in place, as opposed to an engine the user installed and pointed at. */
 export interface Installed { repo: string; tag: string; at: string; variant: string; kind: Accel; dir: string; /** Built here from the sources, at this commit. */ commit?: string }
@@ -29,6 +30,10 @@ export interface Offers {
 }
 
 const DAY = 24 * 3600_000, SPARE = 1 << 30;
+/** Put in every folder made here. Without it a folder is somebody else's, and is never deleted. */
+const MARK = ".quarry-engine";
+/** Folders of ours beside the engines, and two words that have an address of their own in the API. */
+const TAKEN = ["downloads", "sources", "check", "cancel"];
 const inside = (dir: string, root: string) => path.resolve(dir).startsWith(path.resolve(root) + path.sep);
 
 /** Engines from GitHub: installed, updated and removed by Quarry. One at a time, each in a folder of its own. */
@@ -39,6 +44,8 @@ export class Engines {
   last: { n: number; id: string; tag: string; error: string | null } | null = null;
   updates: Record<string, { tag: string; at: string }> = {};
   checking = false;
+  /** How long a new engine may take to say its version. */
+  patienceMs = 30_000;
   /** Where they are kept. */
   readonly root: string;
   private readonly q: Quarry;
@@ -46,6 +53,9 @@ export class Engines {
   private work: Promise<unknown> = Promise.resolve();
   private samples: { at: number; bytes: number }[] = [];
   private count = 0;
+  /** Adding, removing and cleaning up, one after the other. */
+  private line: Promise<unknown> = Promise.resolve();
+  private removing = 0;
   private timer: NodeJS.Timeout | undefined;
   constructor(q: Quarry) {
     this.q = q;
@@ -63,7 +73,9 @@ export class Engines {
     this.timer = setInterval(look, DAY);
     first.unref(); this.timer.unref();
   }
-  async close(): Promise<void> { clearInterval(this.timer); this.abort?.abort(); await this.work; }
+  async close(): Promise<void> { clearInterval(this.timer); this.abort?.abort(); await this.work; await this.line; }
+
+  private alone<T>(f: () => Promise<T>): Promise<T> { const next = this.line.then(f); this.line = next.catch(() => {}); return next; }
 
   private backend(id: string): Backend & { repo: string } {
     const b = this.q.backend(id);
@@ -129,18 +141,21 @@ export class Engines {
 
   /** Starts, and goes on by itself: see `job` and `last`. */
   async install(id: string, want: { tag?: unknown; package?: unknown; source?: unknown } = {}): Promise<void> {
-    if (this.job) throw new UserError(t`Another engine is being installed.`, 409);
+    if (this.job || this.removing) throw new UserError(t`Another engine is being installed.`, 409);
     const b = this.backend(id), mine = this.installed(id), abort = new AbortController();
     this.job = { id, tag: "", phase: "check", doneBytes: 0, totalBytes: 0, rate: null, etaMs: null, since: Date.now() };
     this.abort = abort; this.q.changed();
     let go: () => Promise<Installed>;
     try {
       const { releases, best } = await this.read(b);
-      if (want.source === true || (want.tag === undefined && ((mine?.commit && b.build) || !best))) {
+      if (want.source || (want.tag === undefined && ((mine?.commit && b.build) || !best))) {
         if (!b.build) throw new UserError(t`${b.name} publishes nothing for this computer.`, 404);
         const { missing } = await this.tools(b);
         if (missing.length) throw new UserError(t`To build ${b.name} from its sources, install first: ${missing.join(", ")}.`, 424);
-        go = () => this.build(b, abort.signal);
+        // The version that was shown is the one that gets built, whatever has been added since.
+        const shown = typeof want.source === "string" ? want.source : (await this.github.commits(b.repo, (await this.github.repo(b.repo)).branch))[0]?.sha;
+        if (!shown || !/^[0-9a-f]{40}$/.test(shown)) throw new UserError(t`This version is not in the repository.`, 404);
+        go = () => this.build(b, shown, abort.signal);
       } else {
         const release = want.tag === undefined ? best!.release : releases.find((r) => r.tag === want.tag), pack = want.package === undefined ? (want.tag === undefined ? best!.pack : releases.find((r) => r.tag === want.tag)?.packages[0]) : releases.find((r) => r.tag === release?.tag)?.packages.find((p) => p.name === want.package);
         if (!release || !pack) throw new UserError(t`This version is not in the repository.`, 404);
@@ -148,16 +163,17 @@ export class Engines {
         go = () => this.fetch(b, release, pack, abort.signal);
       }
     } catch (e) { this.job = null; this.q.changed(); throw e; }
+    await this.line; // a clean-up still going would not know of the folder about to be made
     this.work = go().then(async (got) => {
-      await this.q.store.update((c) => { c.backends[id] = { path: got.dir, installed: got }; });
+      await this.q.store.update((c) => { abort.signal.throwIfAborted(); c.backends[id] = { path: got.dir, installed: got }; });
       delete this.updates[id];
       await this.q.refresh();
       return null;
     }).catch((e) => (abort.signal.aborted ? "" : (e as NodeJS.ErrnoException).code === "ENOSPC" ? t`The disk is full. Free some space and resume.` : (e as Error).message)).then(async (error) => {
       const tag = this.job!.tag;
+      await this.sweep();
       this.job = null; this.abort = null;
       if (error !== "") this.last = { n: ++this.count, id, tag, error };
-      await this.sweep();
       this.q.changed();
     });
   }
@@ -186,7 +202,8 @@ export class Engines {
     const files: string[] = [];
     try {
       for (const x of parts) {
-        const part = path.join(tmp, `${(x.sha256 ?? `${r.tag}-${x.size}`).replace(/[^\w.-]/g, "_").slice(0, 40)}.part`);
+        const part = path.join(tmp, `${x.sha256?.slice(0, 40) ?? createHash("sha256").update(x.url).digest("hex").slice(0, 40)}.part`);
+        if (!x.sha256) await fs.rm(part, { force: true }); // nothing tells whether what is there is this very file
         await fetchVerified({ url: x.url, headers: { "user-agent": "quarry" }, site: "GitHub", refused: (s) => this.github.explain(s), part, size: x.size, sha256: x.sha256, name: x.name, signal, at: (n) => { bytes = before + n; } });
         files.push(part);
         before += x.size;
@@ -203,10 +220,14 @@ export class Engines {
       const apart = path.join(top, ".libraries");
       await unpack(files[1], p.extra!.name, apart, signal);
       for (const e of await fs.readdir(apart, { recursive: true, withFileTypes: true }))
-        if (!e.isDirectory() && !existsSync(path.join(dir, e.name))) await fs.rename(path.join(e.parentPath, e.name), path.join(dir, e.name));
+        if (e.isSymbolicLink()) { // what it points at ends up beside it
+          const to = path.basename(await fs.readlink(path.join(e.parentPath, e.name)));
+          if (to !== e.name && !await present(path.join(dir, e.name))) await fs.symlink(to, path.join(dir, e.name));
+        } else if (e.isFile() && !await present(path.join(dir, e.name))) await fs.rename(path.join(e.parentPath, e.name), path.join(dir, e.name));
       await fs.rm(apart, { recursive: true, force: true });
+      await contained(top);
     }
-    await this.starts(program);
+    await this.starts(program, signal);
     for (const f of files) await fs.rm(f, { force: true });
     return { repo: b.repo, tag: r.tag, at: r.at, variant: p.variant, kind: p.kind, dir };
   }
@@ -215,30 +236,32 @@ export class Engines {
   private async folder(id: string, tag: string): Promise<string> {
     const dir = path.join(this.root, id, `${tag.replace(/[^\w.-]+/g, "_").slice(0, 60)}-${Date.now().toString(36)}`);
     await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, MARK), "");
     return dir;
   }
 
   private async program(top: string, name: string): Promise<string | null> {
-    const want = exe(name).toLowerCase(), found = (await fs.readdir(top, { recursive: true, withFileTypes: true })).filter((e) => e.isFile() && e.name.toLowerCase() === want).map((e) => path.join(e.parentPath, e.name)).sort((a, b) => a.length - b.length);
+    const same = (s: string) => (isWindows ? s.toLowerCase() : s), want = same(exe(name)), found = (await fs.readdir(top, { recursive: true, withFileTypes: true })).filter((e) => e.isFile() && same(e.name) === want).map((e) => path.join(e.parentPath, e.name)).sort((a, b) => a.length - b.length);
     for (const f of found) { if (!isWindows) await fs.chmod(f, 0o755); if (await isExecutable(f)) return f; }
     return null;
   }
 
   /** Try it before switching to it: a package can need libraries or a system that this computer does not have. */
-  private async starts(program: string): Promise<void> {
+  private async starts(program: string, signal: AbortSignal): Promise<void> {
     this.set({ phase: "check" });
     const why = await new Promise<string | null>((resolve) => {
-      let said = "";
-      const p = spawn(program, ["--version"], { cwd: path.dirname(program), stdio: ["ignore", "pipe", "pipe"], windowsHide: true }), late = setTimeout(() => { p.kill("SIGKILL"); resolve(null); }, 30_000);
+      let said = "", slow = false;
+      const p = spawn(program, ["--version"], { cwd: path.dirname(program), stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal, killSignal: "SIGKILL" }), late = setTimeout(() => { slow = true; p.kill("SIGKILL"); }, this.patienceMs);
       for (const s of [p.stdout, p.stderr]) s.on("data", (d) => { if (said.length < 4000) said += d; });
       p.once("error", (e) => { clearTimeout(late); resolve(e.message); });
-      p.once("close", (code, signal) => {
+      p.once("close", (code, by) => {
         clearTimeout(late);
         // Any answer will do, even "unknown option": what matters is that the system could start it.
         const missing = /error while loading shared libraries:.*|.*version `[\w.]+' not found.*|Library not loaded:.*/.exec(said)?.[0];
-        resolve(missing ?? (code === 127 || code === 126 || (code !== null && code >>> 0 >= 0xc0000000) || (signal && signal !== "SIGKILL") ? said.trim().split("\n").at(-1) || String(signal ?? code) : null));
+        resolve(slow ? t`it did not answer in time` : missing ?? (code === 127 || code === 126 || (code !== null && code >>> 0 >= 0xc0000000) || by ? said.trim().split("\n").at(-1) || String(by ?? code) : null));
       });
     });
+    signal.throwIfAborted();
     if (why) throw new UserError(t`This package does not start on this computer: ${why.slice(0, 300)}. Nothing has changed: try another one.`, 422);
   }
 
@@ -253,9 +276,9 @@ export class Engines {
     return { missing, kind, label: { cuda: "CUDA", vulkan: "Vulkan", metal: "Metal" }[kind as string] ?? "CPU", flags: kind === "cuda" ? b.build!.cuda! : kind === "vulkan" ? b.build!.vulkan! : [], path: [process.env.PATH ?? "", ...(cuda ? [cuda] : [])].join(path.delimiter) };
   }
 
-  private async build(b: Backend & { repo: string }, signal: AbortSignal): Promise<Installed> {
-    const { branch } = await this.github.repo(b.repo), tools = await this.tools(b), log = (l: string) => this.q.engine.log(`[${b.id}] ${l}`);
-    this.set({ tag: branch, phase: "source" });
+  private async build(b: Backend & { repo: string }, commit: string, signal: AbortSignal): Promise<Installed> {
+    const tools = await this.tools(b), log = (l: string) => this.q.engine.log(`[${b.id}] ${l}`);
+    this.set({ tag: commit.slice(0, 7), phase: "source" });
     await this.space(8 * 2 ** 30);
     const src = path.join(this.root, "sources", b.id);
     await fs.rm(src, { recursive: true, force: true });
@@ -270,10 +293,15 @@ export class Engines {
       p.once("close", (code) => { signal.removeEventListener("abort", stop); if (signal.aborted) reject(signal.reason); else if (code) reject(new UserError(t`The build failed. The log in Activity says why.`, 422)); else resolve(); });
     });
     try {
-      await step("git", ["clone", "--depth", "1", "--recurse-submodules", "--shallow-submodules", "--branch", branch, `${this.github.site}/${b.repo}`, src]);
-      const commit = await run("git", ["-C", src, "rev-parse", "HEAD"]), at = await run("git", ["-C", src, "log", "-1", "--format=%cI"]);
-      if (!commit || !/^[0-9a-f]{40}$/.test(commit)) throw new UserError(t`The build failed. The log in Activity says why.`, 422);
-      this.set({ tag: commit.slice(0, 7), phase: "build", doneBytes: 0, totalBytes: 0 });
+      await step("git", ["init", "-q", src]);
+      await step("git", ["-C", src, "fetch", "--depth", "1", `${this.github.site}/${b.repo}`, commit]);
+      await step("git", ["-C", src, "checkout", "-q", "--detach", "FETCH_HEAD"]);
+      // Addresses inside the project are relative to where it lives.
+      await step("git", ["-C", src, "remote", "add", "origin", `${this.github.site}/${b.repo}`]);
+      await step("git", ["-C", src, "submodule", "update", "--init", "--recursive", "--depth", "1"]);
+      const got = await run("git", ["-C", src, "rev-parse", "HEAD"]), at = await run("git", ["-C", src, "log", "-1", "--format=%cI"]);
+      if (got !== commit) throw new UserError(t`The build failed. The log in Activity says why.`, 422);
+      this.set({ phase: "build", doneBytes: 0, totalBytes: 0 });
       const out = path.join(src, "build-quarry");
       // One file with everything in it: the sources can go once it is ready.
       await step("cmake", ["-S", src, "-B", out, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", ...tools.flags]);
@@ -283,13 +311,14 @@ export class Engines {
       const dir = await this.folder(b.id, commit.slice(0, 7)), program = path.join(dir, path.basename(made));
       await fs.copyFile(made, program);
       if (!isWindows) await fs.chmod(program, 0o755);
-      await this.starts(program);
+      await this.starts(program, signal);
       return { repo: b.repo, tag: commit.slice(0, 7), at: at ? new Date(at).toISOString() : new Date().toISOString(), variant: tools.label, kind: tools.kind, dir, commit };
     } finally { await fs.rm(src, { recursive: true, force: true }).catch(() => {}); }
   }
 
   /** An engine by its address. A copy of a known one works like it; a new one brings a quarry.json that says how to drive it. */
-  async add(link: unknown, like?: unknown): Promise<string> {
+  add(link: unknown, like?: unknown): Promise<string> { return this.alone(() => this.adding(link, like)); }
+  private async adding(link: unknown, like?: unknown): Promise<string> {
     const asked = repoOf(link), info = await this.github.repo(asked), repo = info.name, known = builtin.filter((b) => b.program);
     const same = known.find((b) => b.repo?.toLowerCase() === repo.toLowerCase()) ?? this.q.backends.find((b) => b.repo?.toLowerCase() === repo.toLowerCase());
     if (same) return same.id;
@@ -305,14 +334,17 @@ export class Engines {
       if (!base) throw new UserError(t`Quarry does not know this engine. Say which one it works like.`, 409);
       m = { like: base };
     }
-    const taken = new Set(["downloads", "sources", ...this.q.backends.map((b) => b.id)]); // two folders of ours
+    const home = path.join(this.q.home, "backends"), files = (await fs.readdir(home).catch(() => [] as string[])).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5).toLowerCase());
+    // Nor the name of a file of the user's, or of an engine that is gone and left its folder in the settings.
+    const taken = new Set([...TAKEN, ...files, ...Object.keys(this.q.store.config.backends), ...this.q.backends.map((b) => b.id)]);
     let id = slug(typeof m.id === "string" ? m.id : name);
     if (taken.has(id)) id = slug(`${owner}-${name}`);
     for (let n = 2; taken.has(id); n++) id = `${slug(`${owner}-${name}`).slice(0, 36)}-${n}`;
     const same_name = this.q.backends.some((b) => b.name.toLowerCase() === String(m.name ?? name).toLowerCase());
     const made = { ...m, id, repo, name: same_name ? `${String(m.name ?? name)} (${owner})` : String(m.name ?? name), ...(typeof m.description === "string" ? {} : { description: info.description.slice(0, 200) }) };
     fromManifest(made, "quarry.json"); // says what is wrong with it
-    await writeAtomic(path.join(this.q.home, "backends", `${id}.json`), JSON.stringify(made, null, 2) + "\n");
+    await fs.mkdir(home, { recursive: true });
+    await fs.writeFile(path.join(home, `${id}.json`), JSON.stringify(made, null, 2) + "\n", { flag: "wx" });
     await this.q.refresh();
     return id;
   }
@@ -321,30 +353,39 @@ export class Engines {
   async remove(id: string): Promise<void> {
     const b = this.q.backend(id);
     if (!b) throw new UserError(t`Unknown engine.`, 404);
-    if (this.job?.id === id) throw new UserError(t`Another engine is being installed.`, 409);
-    const e = this.q.engine.state;
-    if (e.backend === id && e.status !== "idle" && e.status !== "error") throw new UserError(t`Unload the model first.`, 409);
+    if (this.job) throw new UserError(t`Another engine is being installed.`, 409);
+    const e = this.q.engine;
+    if (e.changing || (e.state.backend === id && e.state.status !== "idle" && e.state.status !== "error")) throw new UserError(t`Unload the model first.`, 409);
     if (!this.installed(id) && !b.added) throw new UserError(t`Quarry did not install ${b.name}.`, 409);
-    await this.q.store.update((c) => { delete c.backends[id]; });
-    delete this.updates[id];
-    if (b.added) await fs.rm(path.join(this.q.home, "backends", `${id}.json`), { force: true });
-    await this.sweep();
-    await this.q.refresh();
+    this.removing++; // no installation starts meanwhile
+    try {
+      await this.alone(async () => {
+        await this.q.store.update((c) => { delete c.backends[id]; });
+        delete this.updates[id];
+        if (b.file) await fs.rm(b.file, { force: true });
+      });
+      await this.sweep();
+      await this.q.refresh();
+    } finally { this.removing--; }
   }
 
-  /** Folders left by earlier versions. The one a running model uses stays until next time. */
-  private async sweep(): Promise<void> {
-    if (this.job) return;
-    const keep = Object.values(this.q.store.config.backends).map((b) => b.installed?.dir).filter((d): d is string => Boolean(d)), busy = this.q.engine.program;
-    const apart = new Set(["downloads", "sources"]), parts = path.join(this.root, "downloads");
-    for (const f of await fs.readdir(parts).catch(() => [] as string[])) { const s = await fs.stat(path.join(parts, f)).catch(() => null); if (s && Date.now() - s.mtimeMs > 7 * DAY) await fs.rm(path.join(parts, f), { force: true }); }
-    for (const id of await fs.readdir(this.root).catch(() => [] as string[])) {
-      if (apart.has(id)) continue;
-      for (const v of await fs.readdir(path.join(this.root, id)).catch(() => [] as string[])) {
-        const dir = path.join(this.root, id, v);
-        if (![...keep, ...(busy ? [busy] : [])].some((k) => path.resolve(k) === path.resolve(dir) || inside(k, dir))) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  /** Folders left by earlier versions. What a running model uses, or one being loaded may, stays until next time. */
+  private sweep(): Promise<void> {
+    return this.alone(async () => {
+      if (this.q.store.warning) return; // the settings were lost: what is installed is not known
+      const apart = new Set(["downloads", "sources"]), parts = path.join(this.root, "downloads");
+      for (const f of await fs.readdir(parts).catch(() => [] as string[])) { const s = await fs.lstat(path.join(parts, f)).catch(() => null); if (s?.isFile() && f.endsWith(".part") && Date.now() - s.mtimeMs > 7 * DAY) await fs.rm(path.join(parts, f), { force: true }); }
+      const folders = async (dir: string) => (await fs.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name)); // links are not followed
+      for (const id of await folders(this.root)) {
+        if (apart.has(path.basename(id))) continue;
+        for (const dir of await folders(id)) {
+          const { engine, store } = this.q;
+          if (engine.changing) return;
+          const kept = [...Object.values(store.config.backends).flatMap((b) => [b.installed?.dir, b.path]), engine.program].filter((d): d is string => Boolean(d));
+          if (await present(path.join(dir, MARK)) && !kept.some((k) => path.resolve(k) === path.resolve(dir) || inside(k, dir))) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        }
+        await fs.rmdir(id).catch(() => {}); // only when empty
       }
-      await fs.rmdir(path.join(this.root, id)).catch(() => {}); // only when empty
-    }
+    });
   }
 }

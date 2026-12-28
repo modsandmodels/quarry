@@ -43,7 +43,7 @@ const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) =
 export function validateConfig(c: Config): Config {
   const fail = (m: string): never => { throw new UserError(m); };
   if (!Number.isInteger(c.port) || c.port < 1024 || c.port > 65535) fail(t`The port must be between 1024 and 65535.`);
-  if (c.language !== "auto" && !Object.hasOwn(LANGUAGES, c.language)) fail(t`The language is not valid.`);
+  if (typeof c.language !== "string" || (c.language !== "auto" && !Object.hasOwn(LANGUAGES, c.language))) fail(t`The language is not valid.`);
   if (!strings(c.modelDirs)) fail(t`The list of folders is not valid.`);
   if (!c.backends || typeof c.backends !== "object" || Array.isArray(c.backends)) fail(t`The engine settings are not valid.`);
   if (!Array.isArray(c.models) || !c.models.every((m) => m && typeof m.id === "string" && typeof m.path === "string")) fail(t`The list of models is not valid.`);
@@ -73,6 +73,7 @@ export class Store {
 
   private async read(): Promise<void> {
     const text = await fs.readFile(this.file, "utf8").catch((e) => { if (e.code === "ENOENT") return null; throw e; });
+    setLanguage(this.config.language);
     if (text === null) return;
     try {
       const { syncOpencode, ...saved } = JSON.parse(text), base = structuredClone(DEFAULTS);

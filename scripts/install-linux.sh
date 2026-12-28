@@ -4,7 +4,7 @@
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 image=${1:-$(ls -t "$here"/release/Quarry-*.AppImage 2>/dev/null | head -n 1)}
-[ -f "$image" ] || { echo "AppImage non trovata: esegui prima npm run dist:linux" >&2; exit 1; }
+[ -f "$image" ] || { echo "AppImage not found: run npm run dist:linux first" >&2; exit 1; }
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 app="$HOME/Applications/Quarry/Quarry.AppImage"
 
@@ -19,7 +19,8 @@ cat > "$data/applications/quarry.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Quarry
-Comment=Modelli locali, un solo indirizzo
+Comment=Local models, one address
+Comment[it]=Modelli locali, un solo indirizzo
 Exec="$app"
 Icon=quarry
 StartupWMClass=quarry
@@ -30,4 +31,4 @@ EOF
 touch "$data/icons/hicolor"
 update-desktop-database "$data/applications" 2>/dev/null || true
 dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 2>/dev/null || true
-echo "Quarry installato in $app"
+echo "Quarry installed in $app"

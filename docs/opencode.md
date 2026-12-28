@@ -2,7 +2,7 @@
 
 ## Models
 
-Turn on **Settings → Agents → OpenCode**, and use **Choose the models** to pick what it sees. Quarry adds a `quarry` provider to `opencode.json` and keeps its model list current. It changes nothing else, and saves the original once as `opencode.json.prima-di-quarry`.
+Turn on **Settings → Agents → OpenCode**, and use **Choose the models** to pick what it sees. Quarry adds a `quarry` provider to `opencode.json` and keeps its model list current. With **Models as tools** on, it adds `quarry` to the MCP servers there too, in place of one of the same name. Turning OpenCode off takes both away. It changes nothing else, and saves the original once as `opencode.json.prima-di-quarry`.
 
 Choose a Quarry model and send a message. That message loads the model, after unloading the previous one. Quarry must be running.
 

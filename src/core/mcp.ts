@@ -60,11 +60,11 @@ export class Mcp {
 
   /** Follows a reply on its way to the client. */
   watch(id: string): (d: Buffer) => void {
-    let tail = "", found = false;
+    let tail = "", found: { model: string; at: number } | null = null;
     return (d) => {
-      if (found) { this.seen!.at = Date.now(); return; }
+      if (found) { found.at = Date.now(); return; }
       tail = (tail + d.toString("latin1")).slice(-(d.length + 40));
-      if (CALL.test(tail)) { found = true; this.seen = { model: id, at: Date.now() }; }
+      if (CALL.test(tail)) this.seen = found = { model: id, at: Date.now() };
       tail = tail.slice(-40);
     };
   }

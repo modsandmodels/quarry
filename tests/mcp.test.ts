@@ -123,3 +123,10 @@ test("MCP in OpenCode: accanto a quelli degli altri, e se ne va con l'interrutto
   await s.call("/api/settings", { agents: { opencode: { on: false } } }, "PATCH");
   assert.deepEqual(await read(), { altro: mine });
 });
+
+test("MCP: un controllo durante una risposta che nomina gli strumenti non la interrompe", async (t) => {
+  const s = await studio(t, { a: {} }), follow = s.q.mcp.watch("a");
+  follow(Buffer.from("quarry_check"));
+  await check(s, {});
+  follow(Buffer.from("altro"));
+});

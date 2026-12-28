@@ -74,7 +74,8 @@ export class Speaker {
   version = 0;
   private readonly q: Quarry;
   private count = 0;
-  private stop = false;
+  private halt = new AbortController();
+  private get stop(): boolean { return this.halt.signal.aborted; }
   private work: Promise<unknown> = Promise.resolve();
   constructor(q: Quarry) { this.q = q; }
 
@@ -106,9 +107,9 @@ export class Speaker {
     const { file } = w.voice, { pace, cues, options } = SPEECH[w.model.speech!.family]!;
     // A model that follows the pace of the recording is given a faster one: it then acts faster, and what it says is
     // left as it is. Beyond twice as fast a recording is no longer clear, and the rest is done afterwards.
-    const lead = pace ? Math.min(2, pace * w.speed) : 1, rate = pace ? (pace * w.speed) / lead : w.speed, own = lead === 1 ? null : path.join(this.q.voices.dir, "pace", `${randomUUID()}.wav`);
+    const lead = pace ? Math.min(2, pace * w.speed) : 1, rate = pace ? (pace * w.speed) / lead : w.speed, own = lead === 1 ? null : path.join(this.q.voices.pace, `${randomUUID()}.wav`);
     try {
-      if (own) { await fs.mkdir(path.dirname(own), { recursive: true }); await fs.writeFile(own, writeWav(stretch(readWav(await fs.readFile(file)), lead))); }
+      if (own) { await fs.mkdir(path.dirname(own), { recursive: true }); await fs.writeFile(own, writeWav(stretch(readWav(await fs.readFile(file)), lead)), { mode: 0o600 }); }
       const plain = await post(lease, "/v1/audio/speech", "application/json", Buffer.from(JSON.stringify({ model: "voice", input: cues ? w.text : spoken(w.text), language: w.language, seed: w.seed, voice_ref: own ?? file, reference_text: w.voice.text, ...(options ? { options } : {}) })), signal);
       return { wav: writeWav(stretch(readWav(plain), rate)), plain, rate };
     } finally { if (own) await fs.rm(own, { force: true }); }
@@ -146,7 +147,7 @@ export class Speaker {
     const w = this.wanted(b), takes = b.takes ?? 1;
     if (!Number.isInteger(takes) || takes < 1 || takes > 8) throw new UserError(t`Takes must be between 1 and 8.`);
     const id = ++this.count, names: string[] = [];
-    this.last = null; this.stop = false;
+    this.last = null; this.halt = new AbortController();
     this.current = { id, model: w.model.id, text: w.text, take: 1, takes, since: Date.now(), cancelling: false };
     this.q.changed();
     const settle = async (error: string | null, note: string | null): Promise<SpeechResult> => {
@@ -161,17 +162,17 @@ export class Speaker {
   /** The recording under way cannot be interrupted: it is finished and thrown away. */
   cancel(): void {
     if (!this.current) return;
-    this.stop = true;
     this.current = { ...this.current, cancelling: true };
+    this.halt.abort(); // still waiting for its turn, it leaves without loading anything
     const e = this.q.engine.state;
     if (e.status === "loading" && e.model === this.current.model && e.waiting === 0) void this.q.engine.unload().catch(() => {});
     this.q.changed();
   }
 
-  async close(): Promise<void> { this.stop = true; await this.work; }
+  async close(): Promise<void> { this.halt.abort(); await this.work; }
 
   private async run(w: Wanted, takes: number, names: string[], once?: string): Promise<string | null> {
-    const lease = await this.q.engine.acquire(w.model.id), shelf = this.q.sounds, notes = new Set<string>();
+    const lease = await this.q.engine.acquire(w.model.id, this.halt.signal), shelf = this.q.sounds, notes = new Set<string>();
     try {
       for (let i = 0; i < takes && !this.stop; i++) {
         this.current = { ...this.current!, take: i + 1 };

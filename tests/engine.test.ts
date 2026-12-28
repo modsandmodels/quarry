@@ -136,6 +136,11 @@ test("un motore orfano viene chiuso solo se è davvero il nostro", { skip: proce
   assert.ok(alive(p.pid!));
   await fs.writeFile(file, JSON.stringify({ pid: p.pid, port: 45678 }));
   assert.equal(await reapOrphan(file), true);
+  // One that reads its port from a file is known by that file.
+  const conf = path.join(path.dirname(file), "engine-config.json"), q = spawn(process.execPath, ["-e", "setInterval(()=>{},1e3)", "--", conf], { detached: true, stdio: "ignore" });
+  t.after(() => q.kill("SIGKILL"));
+  await fs.writeFile(file, JSON.stringify({ pid: q.pid, port: 45679, config: conf }));
+  assert.equal(await reapOrphan(file), true);
 });
 
 test("porta occupata: messaggio chiaro", async (t) => {

@@ -45,5 +45,5 @@ export function packagesFor(assets: Asset[], hw: Hardware, prefer: Accel[] = [])
   return here.filter((a) => !LIBRARIES.test(a.name) && !NOT_PROGRAM.test(a.name.replace(ARCHIVE, ""))).map((a) => {
     const { kind, label, version } = read(a), same = libraries.filter((l) => major(read(l).version) === major(version)), extra = kind === "cuda" ? same.find((l) => read(l).version === version) ?? same[0] ?? null : null;
     return { p: { ...a, kind, variant: [label, version].filter(Boolean).join(" "), extra }, version, rank: rankOf(a, hw, prefer) };
-  }).sort((a, b) => a.rank - b.rank || b.version.localeCompare(a.version, "en", { numeric: true }) || a.p.name.length - b.p.name.length || a.p.name.localeCompare(b.p.name)).map((x, _, all) => (!x.p.variant && all.some((o) => o.p.kind && o.p.kind !== "cpu") ? { ...x.p, variant: "CPU" } : x.p)); // beside those for graphics cards, the plain one is for the processor
+  }).filter((x) => x.rank < 99).sort((a, b) => a.rank - b.rank || b.version.localeCompare(a.version, "en", { numeric: true }) || a.p.name.length - b.p.name.length || a.p.name.localeCompare(b.p.name)).map((x, _, all) => (!x.p.variant && all.some((o) => o.p.kind && o.p.kind !== "cpu") ? { ...x.p, variant: "CPU" } : x.p)); // beside those for graphics cards, the plain one is for the processor
 }

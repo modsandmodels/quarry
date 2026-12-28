@@ -11,6 +11,8 @@ export interface SpeechTraits {
   /** Languages it speaks, with the names the aligner wants. */
   languages: Record<string, string>;
   session?: Record<string, string>;
+  /** The name it gives to the number of layers whose experts stay in RAM. */
+  moe?: string;
   /** Sent with every request. */
   options?: Record<string, number>;
   /** Reads [stage directions] and acts them out. The others would say them aloud, so they never see them. */
@@ -33,8 +35,7 @@ export const SPEECH: Record<string, SpeechTraits> = {
   },
   fish_drama3: {
     languages: { en: "English", it: "Italian", de: "German", es: "Spanish", fr: "French", ja: "Japanese", ko: "Korean", pt: "Portuguese", zh: "Chinese" },
-    // With all the experts in RAM it still talks faster than real time, and takes about 7 GB of video memory.
-    session: { moe_cpu_expert_layers: "40" },
+    moe: "moe_cpu_expert_layers",
     // Longer pieces than usual, or a direction would be forgotten at the next one; short enough for its memory.
     options: { text_chunk_size: 400, max_tokens: 1536 },
     cues: true,
@@ -67,6 +68,14 @@ export class Voices {
   readonly dir: string;
   constructor(dir: string) { this.dir = dir; }
 
+  /** Changes, one after the other: two voices of the same name must not end up in the same files. */
+  private line: Promise<unknown> = Promise.resolve();
+  private alone<T>(f: () => Promise<T>): Promise<T> { const next = this.line.then(f); this.line = next.catch(() => {}); return next; }
+
+  /** Recordings being played to a model. One left here belonged to a Quarry that was killed. */
+  get pace(): string { return path.join(this.dir, "pace"); }
+  async sweep(): Promise<void> { await fs.rm(this.pace, { recursive: true, force: true }).catch(() => {}); }
+
   async load(): Promise<void> {
     const names = await fs.readdir(this.dir).catch(() => [] as string[]), out: Voice[] = [];
     for (const n of names) {
@@ -82,13 +91,14 @@ export class Voices {
 
   file(id: string): string { return path.join(this.dir, `${id}.wav`); }
 
-  async add(wav: Buffer, v: Omit<Voice, "id" | "created_at">): Promise<Voice> {
+  add(wav: Buffer, v: Omit<Voice, "id" | "created_at">): Promise<Voice> { return this.alone(() => this.adding(wav, v)); }
+  private async adding(wav: Buffer, v: Omit<Voice, "id" | "created_at">): Promise<Voice> {
     const name = v.name.trim().slice(0, 80);
     if (!name) throw new UserError(t`Give the voice a name.`);
     if (this.list.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw new UserError(t`There is already a voice called "${name}".`, 409);
     const base = name.toLowerCase().normalize("NFD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "voce";
     let id = base;
-    for (let n = 2; this.list.some((x) => x.id === id); n++) id = `${base}-${n}`;
+    for (let n = 2; [...this.list, ...this.included].some((x) => x.id === id); n++) id = `${base}-${n}`;
     const voice: Voice = { ...v, id, name, created_at: new Date().toISOString() };
     await fs.mkdir(this.dir, { recursive: true });
     await writeAtomic(this.file(id), wav);
@@ -97,7 +107,8 @@ export class Voices {
     return voice;
   }
 
-  async remove(id: unknown): Promise<void> {
+  remove(id: unknown): Promise<void> { return this.alone(() => this.removing(id)); }
+  private async removing(id: unknown): Promise<void> {
     if (!this.list.some((v) => v.id === id)) throw new UserError(t`Voice not found.`, 404);
     for (const ext of ["json", "wav"]) await fs.rm(path.join(this.dir, `${id}.${ext}`), { force: true });
     await this.load();

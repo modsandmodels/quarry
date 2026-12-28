@@ -631,4 +631,9 @@ export const IT: Record<string, string> = {
   "Naturalist": "Naturalista",
   "Quiz host": "Presentatrice di quiz",
   "\"executable\" must be a name, not a path": "\"executable\" deve essere un nome, non un percorso",
+  "it did not answer in time": "non ha risposto in tempo",
+  "\"versionArgs\", \"health\" or \"env\" is not valid": "\"versionArgs\", \"health\" o \"env\" non sono validi",
+  "1 selected": "1 selezionata",
+  "{0} selected": "{0} selezionate",
+  "Only for Drama 3. 40 = all, which takes the least VRAM. Fewer may be quicker on a card with room to spare.": "Solo per Drama 3. 40 = tutti, e usa meno VRAM possibile. Con meno può essere più veloce, se la scheda ha spazio.",
 };

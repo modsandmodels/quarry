@@ -39,7 +39,7 @@ Closing the window leaves Quarry in the tray, so other programs keep working. Qu
 - Quarry checks the file, the engine and the settings before it unloads the current model, and free memory before it loads the next.
 - The server listens on `127.0.0.1` only and refuses requests from websites. It also refuses other users of the same computer, on Linux and on Windows.
 - VRAM is read on NVIDIA and AMD cards, and on Intel cards as far as the system tells. On Windows, with several AMD or Intel cards, only the total is known.
-- Once a day Quarry asks GitHub for new versions, and nothing else leaves your computer unless you search or download. You can turn that off.
+- Quarry goes online only to look for new versions on GitHub, once a day, which you can turn off, and when you search for models, open or add an engine, sign in to Hugging Face or download. Nothing you write to a model leaves your computer.
 - Settings are in `~/.config/quarry` (Linux) or `%APPDATA%\Quarry` (Windows).
 
 ## Develop

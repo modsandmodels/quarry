@@ -8,7 +8,7 @@ body:
     attributes: { label: Quarry version, description: At the bottom of Settings. }
     validations: { required: true }
   - type: input
-    attributes: { label: System and graphics card, placeholder: "Windows 11, RTX 5070 Ti" }
+    attributes: { label: System and graphics card, placeholder: "Windows 11, RTX 4070" }
     validations: { required: true }
   - type: input
     attributes: { label: Engine and model, placeholder: "llama.cpp b13748, Qwen3-8B Q4_K_M" }

@@ -78,7 +78,7 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | Request | Body |
 | --- | --- |
 | `GET /api/engines/ID` | Its versions with a package for this computer, newest first, with release notes; `best` is the one to take, `source` what building would need. |
-| `POST /api/engines/ID` | `{"tag", "package"}` or `{"source": true}`; `{}` takes the best. Installs or updates it, and answers at once: `job` in the state follows it, and `installedLast` says how it ended. |
+| `POST /api/engines/ID` | `{"tag", "package"}` or `{"source": "SHA"}` to build that commit; `{}` takes the best. Installs or updates it, and answers at once: `job` in the state follows it, and `installedLast` says how it ended. |
 | `POST /api/engines/cancel` | Stops that. What was installed before is untouched. |
 | `POST /api/engines` | `{"repo", "like"}`. Adds an engine by its GitHub address and answers with its `id`. See [engines](backends.md#adding-one-from-github). |
 | `POST /api/engines/check` | Looks for new versions. They appear as `update` beside each engine in the state. |

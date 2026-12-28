@@ -206,7 +206,7 @@ const openVersions = (el: HTMLElement) => { for (const b of el.querySelectorAll<
 
 function gallery() {
   const bin = state!.pictures.trash, own = editors().length ? button("importPicture", "", t`Edit another image`, "quiet") : "";
-  put("galleryBar", tops.length ? `<h2 class="grow">${t`Gallery`} <span class="dim">${tops.length}</span></h2>${chosen.size ? `<span class="dim">${chosen.size} ${chosen.size === 1 ? "selezionata" : "selezionate"}</span>${button("pickNone", "", t`Clear selection`, "quiet")}${button("deletePictures", "", bin ? t`Move to the bin` : t`Delete`)}` : own}${chosen.size < tops.length ? button("pickAll", "", t`Select all`, "quiet") : ""}` : `<p class="dim grow">${t`The images you make stay here.`}</p>${own}`);
+  put("galleryBar", tops.length ? `<h2 class="grow">${t`Gallery`} <span class="dim">${tops.length}</span></h2>${chosen.size ? `<span class="dim">${chosen.size === 1 ? t`1 selected` : t`${chosen.size} selected`}</span>${button("pickNone", "", t`Clear selection`, "quiet")}${button("deletePictures", "", bin ? t`Move to the bin` : t`Delete`)}` : own}${chosen.size < tops.length ? button("pickAll", "", t`Select all`, "quiet") : ""}` : `<p class="dim grow">${t`The images you make stay here.`}</p>${own}`);
   const el = $("gallery"), old = new Map([...el.children].map((c) => [(c as HTMLElement).dataset.name!, c as HTMLElement]));
   const next = tops.map((p) => old.get(p.name) ?? tile(p));
   if (next.length !== el.children.length || next.some((c, i) => c !== el.children[i])) el.replaceChildren(...next); // tiles are kept: nothing is decoded twice

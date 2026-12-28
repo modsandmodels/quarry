@@ -2,6 +2,24 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.12.1 - 2026-12-28
+
+Corrections from a review of the whole app.
+
+- Included voices work in the installed app: the engine could not read them there.
+- Adding an engine from GitHub runs nothing of it, overwrites no file of yours, cannot change the page, and nothing its author wrote reaches the guide for coding agents.
+- Cancelling an installation always keeps the version in use. A package that hangs or is killed when tried is refused.
+- Cleaning up only deletes folders that Quarry made, never follows links, and never takes away an engine about to start.
+- Building from the sources uses the very commit that was shown. Packages the graphics driver cannot run are not offered. Unpacking stops before it fills the disk.
+- On Windows every connection is checked, whoever is signed in. On Linux a connection whose owner cannot be told is refused; programs using IPv6 sockets are no longer refused by mistake.
+- A check by one agent during another's reply could stop Quarry.
+- audio.cpp, left running when Quarry is killed, is stopped at the next start.
+- Cancelling a recording still in the queue leaves the loaded model alone. Voices created together, or named like an included one, keep their own recording.
+- On Windows the memory of AMD and Intel cards is read again before loading, and is not mistaken for that of an NVIDIA card.
+- How much of Drama 3 stays in RAM can be chosen, under **Advanced**.
+- The sidebar goes from what models do to what they need, with Settings at the bottom.
+- The first start uses the system's language. Without a connection an engine can still be removed or pointed at a folder.
+
 ## 1.12.0 - 2026-12-28
 
 The first version meant for everybody.

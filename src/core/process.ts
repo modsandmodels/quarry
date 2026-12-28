@@ -62,7 +62,7 @@ export class EngineProcess {
       this.child.once("error", (e) => done(t`it did not start: ${e.message}`));
       this.child.once("exit", (code, sig) => done(sig ? t`ended by signal ${sig}` : t`ended with code ${code}`));
     });
-    if (this.pid) this.recorded = writeAtomic(pidFile, JSON.stringify({ pid: this.pid, port, command: launch.command })).catch(() => {});
+    if (this.pid) this.recorded = writeAtomic(pidFile, JSON.stringify({ pid: this.pid, port, command: launch.command, ...(launch.config ? { config: launch.args.at(-1) } : {}) })).catch(() => {});
   }
 
   get pid(): number | undefined { return this.child.pid; }
@@ -85,8 +85,9 @@ export async function reapOrphan(pidFile: string): Promise<boolean> {
     : isWindows
       ? await run("powershell", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${rec.pid}').CommandLine`], 8000) ?? ""
       : await run("ps", ["-p", String(rec.pid), "-o", "command="]) ?? "";
-  // The port is random per launch, so pid and port together identify our engine.
-  if (!Number.isInteger(rec.port) || !new RegExp(`(^|\\D)${rec.port}(\\D|$)`).test(cmd)) { await forget(); return false; }
+  // The port is random per launch, so pid and port together identify our engine. One that reads it from a file is known by that file.
+  const ours = typeof rec.config === "string" && rec.config ? cmd.includes(rec.config) : Number.isInteger(rec.port) && new RegExp(`(^|\\D)${rec.port}(\\D|$)`).test(cmd);
+  if (!ours) { await forget(); return false; }
   const ended = await killTree(rec.pid, 5000, () => !alive(rec.pid));
   if (ended) await forget();
   return ended;

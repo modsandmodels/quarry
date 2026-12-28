@@ -50,6 +50,7 @@ Put a file in the `backends` folder of the Quarry settings (`~/.config/quarry/ba
 | `executable` | Its name, without `.exe`. Looked up in the chosen folder, its `bin` and `build/bin`. Without a chosen folder, in `PATH`. |
 | `args` | `{model}`, `{id}`, `{port}` and any option key are filled in. `{port}` is required. No shell is involved. |
 | `options` | Shown in the model's options, under **Advanced** unless `"basic": true`. Types: `number`, `text`, `select`, `switch`, `path`. |
+| `versionArgs` | How to ask its version. An engine installed from GitHub must also answer `--version`, with anything, within 30 seconds. |
 | `health` | A path that answers 200 once the model is ready. Without it, `/health` is read and `loaded: false` or `loading: true` mean not yet. |
 | `metrics` | `timings` for a llama.cpp style `timings` object in replies, `tiered` for the JSON `/metrics` of Basalt and Strata. Leave it out for none. |
 | `overflowsToDisk` | `true` if it can run a model larger than free memory. Otherwise Quarry refuses to load one. |

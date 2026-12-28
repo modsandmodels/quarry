@@ -151,3 +151,27 @@ test("voce: una alla volta, annullare butta la versione in corso, OpenAI restitu
   assert.equal((await s.call("/v1/audio/speech", { input: "x", response_format: "mp3" })).status, 400);
   assert.equal((await s.call("/api/sounds")).json.items.length, 1);
 });
+
+test("voce annullata mentre aspetta: il modello che sta rispondendo resta carico", { skip }, async (t) => {
+  const s = await voices(t);
+  await fs.writeFile(path.join(s.dir, "testo.fake"), JSON.stringify({ replyMs: 600 }));
+  await s.call("/api/load", { model: "testo" });
+  const pid = s.q.engine.pid, reply = s.chat("testo");
+  await until(() => s.q.engine.state.inFlight === 1);
+  const spoken = s.speak({ voice: "narrator" });
+  await until(() => s.q.engine.state.waiting === 1);
+  await s.call("/api/speak/cancel", {});
+  assert.deepEqual([(await spoken).json.error, (await reply).status], [null, 200]);
+  await s.q.speaker.close();
+  assert.deepEqual([s.q.engine.pid, s.q.engine.state.model], [pid, "testo"]);
+});
+
+test("voci create insieme o col nome di una inclusa: ognuna tiene la sua registrazione", async (t) => {
+  const s = await studio(t, {}), wav = (n: number) => writeWav(tone(100 * n, 0.1)), v = { description: "x", text: SAMPLE, seed: 1, language: "en", model: "m" };
+  const made = await Promise.all([1, 2, 3].map((n) => s.q.voices.add(wav(n), { ...v, name: ["Tè", "Te", "Narrator"][n - 1]! })));
+  assert.deepEqual(made.map((x) => x.id).sort(), ["narrator-2", "te", "te-2"]);
+  for (const [i, x] of made.entries()) assert.deepEqual(await fs.readFile(s.q.voices.file(x.id)), wav(i + 1));
+  await fs.mkdir(s.q.voices.pace, { recursive: true }); await fs.writeFile(path.join(s.q.voices.pace, "x.wav"), "x");
+  await s.q.voices.sweep();
+  assert.equal(await fs.access(s.q.voices.pace).then(() => true, () => false), false);
+});

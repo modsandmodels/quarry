@@ -63,6 +63,8 @@ export class Engine {
 
   /** Where the engine in use is, so that nobody deletes it. */
   get program(): string | undefined { return this.running?.prepared.binary; }
+  /** A model is being loaded or changed: its engine may be chosen but not started yet. */
+  get changing(): boolean { return this.pumping; }
   get pid(): number | undefined { return this.running?.process.pid; }
 
   private set(p: Partial<EngineState>) {

@@ -7,12 +7,19 @@ import { t } from "./i18n.ts";
 import { UserError } from "./types.ts";
 import { isWindows } from "./util.ts";
 
+/** What must stay free on the disk while unpacking: a small package can hold any amount. */
+const SPARE = 512 * 2 ** 20;
+
 const broken = () => new UserError(t`The package is damaged or of an unknown kind.`, 502);
 
 /** Unpack into an empty folder. Nothing in a package can end up, or point, outside it. */
 export async function unpack(file: string, name: string, dir: string, signal: AbortSignal): Promise<void> {
   await fs.mkdir(dir, { recursive: true });
-  if (/\.zip$/i.test(name)) await unzip(file, dir, signal); else await untar(file, dir, signal);
+  const full = new AbortController(), either = AbortSignal.any([signal, full.signal]);
+  const guard = setInterval(() => { void fs.statfs(dir).then((s) => { if (s.bavail * s.bsize < SPARE) full.abort(); }, () => {}); }, 250);
+  try { if (/\.zip$/i.test(name)) await unzip(file, dir, either); else await untar(file, dir, either); }
+  catch (e) { if (full.signal.aborted && !signal.aborted) throw new UserError(t`The disk is full. Free some space and resume.`, 507); throw e; }
+  finally { clearInterval(guard); }
   await contained(dir);
 }
 
@@ -27,7 +34,8 @@ async function untar(file: string, dir: string, signal: AbortSignal): Promise<vo
   if (code !== 0) throw broken();
 }
 
-async function contained(dir: string): Promise<void> {
+/** Refuses a folder with a link that leads outside it. */
+export async function contained(dir: string): Promise<void> {
   const root = await fs.realpath(dir);
   for (const e of await fs.readdir(root, { recursive: true, withFileTypes: true })) {
     if (!e.isSymbolicLink()) continue;
@@ -45,7 +53,7 @@ async function unzip(file: string, dir: string, signal: AbortSignal): Promise<vo
     const end = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
     if (end < 0 || end + 22 > tail.length) throw broken();
     const count = tail.readUInt16LE(end + 10), length = tail.readUInt32LE(end + 12), start = tail.readUInt32LE(end + 16);
-    if (start + length > size || count === 0xffff || start === 0xffffffff) throw broken(); // zip64: nobody publishes engines over 4 GB
+    if (start + length > size || length > 64 * 2 ** 20 || count === 0xffff || start === 0xffffffff) throw broken(); // zip64: nobody publishes engines over 4 GB
     // Links are made last: with none in place, no file can be written through one.
     const list = Buffer.alloc(length), links: [to: string, at: string][] = [];
     await fh.read(list, 0, length, start);
@@ -68,6 +76,7 @@ async function unzip(file: string, dir: string, signal: AbortSignal): Promise<vo
       let sum = 0, n = 0;
       const checked = async function* (src: AsyncIterable<Buffer>) { for await (const c of src) { sum = zlib.crc32(c, sum); if ((n += c.length) > full) throw broken(); yield c; } };
       if ((mode & 0o170000) === 0o120000) { // a link: its text is where it points
+        if (packed > 4096) throw broken();
         const text = Buffer.alloc(packed);
         await fh.read(text, 0, packed, from);
         links.push([(method ? zlib.inflateRawSync(text, { maxOutputLength: 4096 }) : text).toString("utf8"), target]);

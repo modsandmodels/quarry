@@ -65,12 +65,14 @@ async function intel(): Promise<Gpu[]> {
 }
 
 const WINDOWS_CARDS = `Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | Where-Object { $_.'HardwareInformation.qwMemorySize' } | ForEach-Object { "card|$($_.'HardwareInformation.qwMemorySize')|$($_.DriverDesc)" }; Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue | ForEach-Object { "use|$($_.DedicatedUsage)" }`;
-/** The answer to WINDOWS_CARDS. Its counters do not say which card they are about, so use is only known when a single one is in use. */
+/** The answer to WINDOWS_CARDS. Its counters do not say which card they are about, so use is only known on a computer with one card. */
 export function windowsCards(text: string): Gpu[] {
   const rows = text.split(/\r?\n/).map((l) => l.trim().split("|")), used = rows.filter((r) => r[0] === "use").map((r) => Number(r[1])).filter((n) => n > 0);
-  const cards = rows.filter((r) => r[0] === "card" && Number(r[1]) >= 3072 * MiB && !/nvidia/i.test(r[2] ?? "")); // NVIDIA's own tool tells more about those
-  return cards.map((r) => ({ name: r[2]!, totalMiB: Number(r[1]) / MiB, usedMiB: cards.length === 1 && used.length === 1 ? used[0]! / MiB : null, utilization: null, temperature: null }));
+  const all = rows.filter((r) => r[0] === "card"), cards = all.filter((r) => Number(r[1]) >= 3072 * MiB && !/nvidia/i.test(r[2] ?? "")); // NVIDIA's own tool tells more about those
+  return cards.map((r) => ({ name: r[2]!, totalMiB: Number(r[1]) / MiB, usedMiB: all.length === 1 && used.length === 1 ? used[0]! / MiB : null, utilization: null, temperature: null }));
 }
+/** An engine came or went: what was read before says nothing about now. */
+export const forgetCards = (): void => { windowsRead = null; };
 let windowsRead: { at: number; cards: Promise<Gpu[]> } | null = null;
 /** Starting PowerShell takes a second: one answer serves for a while. */
 function windows(): Promise<Gpu[]> {

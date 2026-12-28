@@ -41,7 +41,10 @@ export async function engine(id: string) {
   if (!d.open) d.showModal();
   const mine = d.firstElementChild;
   try { o = await call("GET", `/api/engines/${encodeURIComponent(id)}`); }
-  catch (e) { if (d.firstElementChild === mine) d.querySelector("p")!.textContent = (e as Error).message; return; }
+  catch (e) { // what does not need GitHub goes on working
+    if (d.firstElementChild === mine) d.innerHTML = `<h1>${esc(b.name)}</h1><p class="warn" style="margin:16px 0">${esc((e as Error).message)}</p><form><div class="row"><button type="button" data-act="close">${t`Close`}</button><span class="grow"></span>${button("locate", id, t`Choose folder`, "quiet")}${b.installed || b.added ? button("engineRemove", id, t`Remove`, "quiet") : ""}</div></form>`;
+    return;
+  }
   if (!d.open || d.firstElementChild !== mine) return;
   const now = o.installed, source = o.source, fresh = now && !now.commit ? o.releases.filter((r) => r.at > now.at) : [];
   d.innerHTML = `<form><div class="row"><h1 class="grow">${esc(b.name)}</h1><a class="button quiet" href="${esc(o.url)}" target="_blank" rel="noreferrer">GitHub</a></div>
@@ -91,7 +94,7 @@ export async function engine(id: string) {
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     start.disabled = true;
-    try { apply(await call("POST", `/api/engines/${encodeURIComponent(id)}`, tag ? { tag: tag.value, package: pack!.value } : { source: true })); d.close(); }
+    try { apply(await call("POST", `/api/engines/${encodeURIComponent(id)}`, tag ? { tag: tag.value, package: pack!.value } : { source: o.source?.commits[0]?.sha ?? true })); d.close(); }
     catch (e) { $("formError").textContent = (e as Error).message; label(); }
   };
 }

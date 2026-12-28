@@ -4,9 +4,10 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { builtin } from "../src/core/backends/index.ts";
-import { language, setLanguage, t, tr } from "../src/core/i18n.ts";
+import { language, setLanguage, setSystemLocale, t, tr } from "../src/core/i18n.ts";
 import { IT } from "../src/core/it.ts";
-import { studio } from "./helpers.ts";
+import { Store } from "../src/core/store.ts";
+import { studio, tempHome } from "./helpers.ts";
 
 const holes = (s: string) => [...s.matchAll(/\{\d+\}/g)].map((m) => m[0]).sort().join();
 
@@ -64,4 +65,13 @@ test("lingue: si cambia dalle impostazioni, pagina e messaggi compresi", async (
   assert.equal((await lang("auto")).json.language, "it");
   assert.equal(tr("CPU threads"), "Thread CPU");
   setLanguage("auto"); assert.equal(language(), "it");
+});
+
+test("lingue: al primo avvio vale quella del sistema; una scelta che non esiste è rifiutata", async (ctx) => {
+  const s = await studio(ctx, {}), fresh = await tempHome(ctx), was = language();
+  assert.equal((await s.call("/api/settings", { language: ["it"] }, "PATCH")).status, 400);
+  ctx.after(() => { setSystemLocale("it-IT"); setLanguage(was); });
+  setLanguage("it"); setSystemLocale("en-US");
+  await new Store(fresh).load();
+  assert.equal(language(), "en");
 });

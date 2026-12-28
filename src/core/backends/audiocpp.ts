@@ -14,12 +14,13 @@ export const audiocpp: Backend = {
     { key: "compute", label: "Compute", type: "select", default: "auto", choices: ["auto", "vulkan", "cuda", "metal", "hip", "cpu"], help: "The installed version of audio.cpp must include it." },
     { key: "device", label: "Graphics card", type: "number", default: 0, min: 0, max: 15 },
     { key: "aligner", label: "Word aligner", type: "path", default: "", help: "Qwen3 ForcedAligner: tells when each word is said. Empty = the one found in the model folders." },
+    { key: "cpuMoe", label: "MoE layers on CPU", type: "number", default: 40, min: 0, max: 40, help: "Only for Drama 3. 40 = all, which takes the least VRAM. Fewer may be quicker on a card with room to spare." },
     EXTRA,
   ],
   accepts: () => false,
   detect: (p) => findBinary("audiocpp_server", p, ["", "bin", "build/bin"], t`Install audio.cpp, or choose its folder.`, ["--version"]),
   launch({ binary, model, port, options: o, accel }) {
-    const at = (file: string) => ({ path: file, mode: "offline" }), session = SPEECH[model.speech?.family ?? ""]?.session;
+    const at = (file: string) => ({ path: file, mode: "offline" }), traits = SPEECH[model.speech?.family ?? ""], session = traits?.moe ? { ...traits.session, [traits.moe]: String(o.cpuMoe) } : traits?.session;
     const text = JSON.stringify({
       host: "127.0.0.1", port, backend: o.compute !== "auto" ? o.compute : accel === "rocm" ? "hip" : accel === "cuda" || accel === "metal" || accel === "cpu" ? accel : process.platform === "darwin" ? "metal" : "vulkan", device: Number(o.device), lazy_load: true, log_request_body: false,
       models: [

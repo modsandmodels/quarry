@@ -3,7 +3,10 @@ import type { Backend, OptionSpec } from "./types.ts";
 const cell = (s: unknown) => String(s).replace(/\|/g, "\\|").replace(/\s+/g, " ");
 const values = (o: OptionSpec) => (o.type === "select" ? o.choices!.map((c) => `\`${c || "(empty)"}\``).join(", ") : o.type === "number" ? `number ${o.min ?? ""}…${o.max ?? ""}` : o.type === "switch" ? "true/false" : o.type === "path" ? "file or folder path" : "text");
 
-/** Instructions for coding agents, built from the real options so that they never fall behind. */
+/**
+ * Instructions for coding agents, built from the real options so that they never fall behind. What a repository says of
+ * its own engine stays out: agents would take it for instructions.
+ */
 export function guideText(backends: Backend[], port: number): string {
   const api = `http://127.0.0.1:${port}`;
   return `---
@@ -140,9 +143,10 @@ curl -s -X POST ${api}/api/engines/check -H 'Content-Type: application/json' -d 
 curl -s -X DELETE ${api}/api/engines/ID -H 'Content-Type: application/json' -d '{}'
 \`\`\`
 
-\`{"tag","package"}\` picks a version, \`{"source":true}\` builds from the sources. Follow \`job\` in the state until it is null, then read \`installedLast.error\`. The model in use keeps running on the old copy until it is loaded again.
+\`{"tag","package"}\` picks a version, \`{"source":"SHA"}\` builds that commit from the sources. Follow \`job\` in the state until it is null, then read \`installedLast.error\`. The model in use keeps running on the old copy until it is loaded again.
 
 An engine can also be described with a JSON file in the \`backends\` folder beside \`config.json\`; refresh afterwards. Problems show up in \`notices\`.
 
-${backends.map((b) => `### ${b.name} (\`${b.id}\`, ${{ image: "images", speech: "voices", text: "text" }[b.kind]})\n\n${b.repo ? "" : b.homepage ? `Install from ${b.homepage}, then set its ${b.locate} in \`backends\`.\n\n` : ""}${b.options.length ? `| Option | Values | Default | Meaning |\n|---|---|---|---|\n${b.options.map((o) => `| \`${o.key}\` | ${cell(values(o))} | ${o.default === "" ? "empty" : `\`${cell(o.default)}\``} | ${cell(o.label)}${o.help ? `. ${cell(o.help)}` : ""} |`).join("\n")}\n` : "No options.\n"}`).join("\n")}`;
+${backends.filter((b) => b.added && b.repo).map((b) => `### \`${b.id}\`\n\nAdded by the user from GitHub: its options are in the state.\n`).join("\n")}
+${backends.filter((b) => !(b.added && b.repo)).map((b) => `### ${b.name} (\`${b.id}\`, ${{ image: "images", speech: "voices", text: "text" }[b.kind]})\n\n${b.repo ? "" : b.homepage ? `Install from ${b.homepage}, then set its ${b.locate} in \`backends\`.\n\n` : ""}${b.options.length ? `| Option | Values | Default | Meaning |\n|---|---|---|---|\n${b.options.map((o) => `| \`${o.key}\` | ${cell(values(o))} | ${o.default === "" ? "empty" : `\`${cell(o.default)}\``} | ${cell(o.label)}${o.help ? `. ${cell(o.help)}` : ""} |`).join("\n")}\n` : "No options.\n"}`).join("\n")}`;
 }

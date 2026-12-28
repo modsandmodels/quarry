@@ -20,7 +20,7 @@ import { Hub } from "./hub.ts";
 import { reapOrphan } from "./process.ts";
 import { type SizeChoice, sizeProblem, sizesOf } from "./sizes.ts";
 import { type SavedModel, Store } from "./store.ts";
-import { freeMiB as unused, readSystem, type SystemInfo } from "./system.ts";
+import { forgetCards, freeMiB as unused, readSystem, type SystemInfo } from "./system.ts";
 import type { Backend, Detection, Model, Options } from "./types.ts";
 import { contextOf, UserError } from "./types.ts";
 import { eachLimited, writeAtomic } from "./util.ts";
@@ -114,6 +114,7 @@ export class Quarry {
       if (loads && typeof loads === "object" && !Array.isArray(loads)) this.loads = loads;
       if (await reapOrphan(path.join(this.home, "engine.json"))) this.notices.push(this.reaped = t`Stopped an engine left running by the previous session.`);
       await this.hub.load();
+      await this.voices.sweep();
       await this.voices.load();
       await this.refresh();
     } finally { this.markReady(); }
@@ -211,14 +212,14 @@ export class Quarry {
     return {
       id: m.id, path: m.path, name: m.name ?? path.basename(m.path).replace(/(-00001-of-\d+)?\.\w+$/, ""), backend: b?.id ?? m.backend ?? "",
       kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, ...(info.license ? { license: info.license } : {}), moe: info.moe, vision, ...(info.architecture && b?.single?.test(info.architecture) ? { single: true } : {}), ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
-      ...(speech ? { speech: { family: info.audio!, languages: Object.keys(speech.languages), builtin: this.voices.included.map(({ id, name }) => ({ id, name: tr(name) })), cues: speech.cues === true } } : {}),
+      ...(speech ? { speech: { family: info.audio!, languages: Object.keys(speech.languages), builtin: this.voices.included.filter((v) => !this.voices.list.some((x) => x.id === v.id)).map(({ id, name }) => ({ id, name: tr(name) })), cues: speech.cues === true } } : {}),
       problem: info.problem ?? (b?.kind === "speech" && !speech ? t`Quarry cannot use this audio model${info.audio ? ` (${info.audio})` : ""}.` : undefined) ?? (b ? undefined : t`No engine reads this format.`),
     };
   }
 
   private async prepare(id: string): Promise<Prepared> {
     const known = this.models.find((m) => m.id === id);
-    if (!known) throw new UserError(t`Unknown model "${id}". Available: ${this.models.map((m) => m.id).join(", ") || "nessuno"}.`, 404);
+    if (!known) throw new UserError(t`Unknown model "${id}". Available: ${this.models.map((m) => m.id).join(", ") || "-"}.`, 404);
     const backend = this.backend(known.backend);
     if (!backend) throw new UserError(known.problem ?? t`Unknown engine.`);
     // The disk may have changed since the last scan.
@@ -248,6 +249,7 @@ export class Quarry {
   }
 
   private async checkMemory({ model, backend }: Prepared): Promise<string | null> {
+    forgetCards();
     const { ram, gpus } = await readSystem();
     const room = gpus.map(unused);
     // Refuse only what cannot fit even across all cards; engines that overflow to disk use one.

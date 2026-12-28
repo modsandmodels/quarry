@@ -116,7 +116,8 @@ function activity() {
   put("view", `<h2>${t`Engine log`}</h2>${logs.length ? `<pre id="log">${esc(logs.join("\n"))}</pre>` : `<p class="dim">${t`The log appears here when you load a model.`}</p>`}`);
 }
 
-const VIEWS: Record<string, [string, () => void]> = { models: [t`Models`, models], hub: [t`Get models`, hub], images: [t`Images`, images], voice: [t`Voice`, voice], activity: [t`Activity`, activity], backends: [t`Engines`, engines], settings: [t`Settings`, settings] };
+/** What the models do, then what they need, then what is going on. Settings stay apart, at the bottom. */
+const VIEWS: Record<string, [string, () => void]> = { models: [t`Models`, models], images: [t`Images`, images], voice: [t`Voice`, voice], hub: [t`Get models`, hub], backends: [t`Engines`, engines], activity: [t`Activity`, activity], settings: [t`Settings`, settings] };
 
 function meters() {
   const { ram, gpus } = state!.system;
@@ -128,7 +129,8 @@ function render() {
   if (!state) return;
   const has = (page: string) => (page !== "images" && page !== "voice") || state!.models.some((m) => m.kind === (page === "voice" ? "speech" : "image"));
   if (!has(view)) view = "models";
-  put("tabs", Object.entries(VIEWS).filter(([k]) => has(k)).map(([k, [name]]) => button("tab", k, k === "backends" && state!.backends.some((b) => b.update) ? `${name}<span class="dot" title="${t`Updates available`}"></span>` : name, "", k === view ? 'aria-current="page"' : "")).join(""));
+  const tabs = (keep: (page: string) => boolean) => Object.entries(VIEWS).filter(([k]) => has(k) && keep(k)).map(([k, [name]]) => button("tab", k, k === "backends" && state!.backends.some((b) => b.update) ? `${name}<span class="dot" title="${t`Updates available`}"></span>` : name, "", k === view ? 'aria-current="page"' : "")).join("");
+  put("tabs", tabs((k) => k !== "settings")); put("navEnd", tabs((k) => k === "settings"));
   put("notices", [...(online ? [] : [t`Quarry is not answering. Trying again shortly.`]), ...state.notices].map((x) => `<div class="notice">${esc(x)}</div>`).join(""));
   navDownloads();
   news();
@@ -168,11 +170,11 @@ function field(o: OptionSpec, m: Model) {
   const a = `name="${esc(o.key)}"`;
   const input = o.type === "select" ? `<select ${a}>${o.choices!.map((c) => `<option ${c === value ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`
     : o.type === "switch" ? `<input type="checkbox" ${a} ${value ? "checked" : ""}>`
-    : o.type === "number" ? `<input type="number" step="any" ${a} value="${esc(value)}" ${o.min === undefined ? "" : `min="${o.min}"`} ${o.max === undefined ? "" : `max="${o.max}"`} required>`
+    : o.type === "number" ? `<input type="number" step="any" ${a} value="${esc(value)}" ${o.min === undefined ? "" : `min="${esc(o.min)}"`} ${o.max === undefined ? "" : `max="${esc(o.max)}"`} required>`
     : `<input ${a} value="${esc(value)}" spellcheck="false">`;
   if (o.key === "context") {
     const max = m.contextLength, auto = Math.min(max ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT);
-    return `<label>${esc(o.label)}<input type="number" ${a} value="${esc(value)}" min="0" max="${o.max}" step="1" required><span class="dim small">${t`Tokens. 0 = automatic (${n(auto / 1024)}K)${max ? t`, at most ${n(max / 1024)}K` : ""}.`}</span>
+    return `<label>${esc(o.label)}<input type="number" ${a} value="${esc(value)}" min="0" max="${esc(o.max)}" step="1" required><span class="dim small">${t`Tokens. 0 = automatic (${n(auto / 1024)}K)${max ? t`, at most ${n(max / 1024)}K` : ""}.`}</span>
       <span class="chips">${[0, 32, 64, 128, 256, 512, 1024].filter((k) => !max || k * 1024 <= max).map((k) => button("context", String(k * 1024), k ? `${k}K` : "Auto")).join("")}</span></label>`;
   }
   return `<label class="${o.key === "extraArgs" ? "wide" : ""}">${esc(o.label)}${input}${o.help ? `<span class="dim small">${esc(o.help)}</span>` : ""}</label>`;
