@@ -4,6 +4,7 @@ import { xdgAutostart } from "../core/autostart.ts";
 import { Quarry } from "../core/quarry.ts";
 import { createServer, listen } from "../core/server.ts";
 import { configHome } from "../core/util.ts";
+import { language, setSystemLocale, t } from "../core/i18n.ts";
 
 const dist = path.join(__dirname, "..");
 const icon = path.join(dist, "icon.png");
@@ -37,6 +38,7 @@ else {
   const q = new Quarry(configHome());
   q.gallery.dir = path.join(app.getPath("pictures"), "Quarry");
   q.sounds.dir = path.join(app.getPath("music"), "Quarry");
+  q.voices.shipped = path.join(dist, "voices");
   q.gallery.trash = q.sounds.trash = (file) => shell.trashItem(file);
   if (app.isPackaged) {
     const login = { path: process.execPath, args: ["--hidden"] };
@@ -50,19 +52,20 @@ else {
     // Chromium installs its own handlers while starting: ours must come after, or a logout would leave the engine on.
     for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, () => app.quit());
     powerMonitor.on("shutdown", () => app.quit());
+    setSystemLocale(app.getPreferredSystemLanguages()[0] ?? app.getLocale());
     try {
       await q.store.load();
       q.port = await listen(server, q.store.config.port);
       url = `http://127.0.0.1:${q.port}/`;
       await q.start();
     } catch (e) {
-      dialog.showErrorBox("Quarry non può partire", `${(e as Error).message}\n\nChiudi l'altro programma, oppure cambia "port" in ${q.store.file}.`);
+      dialog.showErrorBox(t`Quarry cannot start`, t`${(e as Error).message}\n\nClose the other program, or change "port" in ${q.store.file}.`);
       quitting = true;
       return app.exit(1);
     }
     session.defaultSession.setPermissionRequestHandler((_w, _p, done) => done(false));
     ipcMain.handle("pick", async (_e, kind: string) => {
-      const r = await dialog.showOpenDialog(win!, { properties: [kind === "folder" ? "openDirectory" : "openFile"], filters: kind === "folder" ? [] : [{ name: "Modelli", extensions: ["gguf", "basalt", "json", "safetensors"] }, { name: "Tutti i file", extensions: ["*"] }] });
+      const r = await dialog.showOpenDialog(win!, { properties: [kind === "folder" ? "openDirectory" : "openFile"], filters: kind === "folder" ? [] : [{ name: t`Models`, extensions: ["gguf", "basalt", "json", "safetensors"] }, { name: t`All files`, extensions: ["*"] }] });
       return r.canceled ? null : r.filePaths[0] ?? null;
     });
     ipcMain.handle("reveal", async (_e, name: string) => { shell.showItemInFolder(await (/\.wav$/i.test(name) ? q.sounds : q.gallery).file(name)); });
@@ -70,10 +73,17 @@ else {
     try {
       tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 22, height: 22 }));
       tray.setToolTip("Quarry");
-      tray.setContextMenu(Menu.buildFromTemplate([
-        { label: "Apri Quarry", click: show }, { label: "Scarica il modello", click: () => void q.engine.unload().catch((e) => dialog.showErrorBox("Quarry", e.message)) },
-        { type: "separator" }, { label: "Esci", click: () => app.quit() },
-      ]));
+      let written = "";
+      const menu = () => {
+        if (written === language()) return;
+        written = language();
+        tray!.setContextMenu(Menu.buildFromTemplate([
+          { label: t`Open Quarry`, click: show }, { label: t`Unload the model`, click: () => void q.engine.unload().catch((e) => dialog.showErrorBox("Quarry", e.message)) },
+          { type: "separator" }, { label: t`Quit`, click: () => app.quit() },
+        ]));
+      };
+      menu();
+      q.onChange(menu);
       tray.on("click", show);
     } catch { tray = null; }
     if (!headless) show();

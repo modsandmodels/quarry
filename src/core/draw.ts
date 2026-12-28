@@ -10,6 +10,7 @@ import { shrink } from "./shrink.ts";
 import { editSize, sides, sizeProblem } from "./sizes.ts";
 import { type Model, type Options, UserError } from "./types.ts";
 import { sleep, writeAtomic } from "./util.ts";
+import { t } from "./i18n.ts";
 
 export interface Drawing extends DrawProgress { id: number; model: string; prompt: string; /** The picture being edited. */ from: string | null; cancelling: boolean }
 export interface DrawResult { id: number; names: string[]; error: string | null; /** Something the user should know about a picture that did come out. */ note: string | null }
@@ -20,7 +21,7 @@ export interface Estimate { etaMs: number | null; exact: boolean; cold: boolean;
 export function loraFile(o: Options): { file: string; name: string } | null {
   if (!o.lora) return null;
   const dir = path.resolve(String(o.loraDir)), file = path.resolve(dir, String(o.lora));
-  if (!o.loraDir || !file.startsWith(dir + path.sep)) throw new UserError("La LoRA attiva deve essere un file dentro la cartella LoRA. Controlla le opzioni del modello.");
+  if (!o.loraDir || !file.startsWith(dir + path.sep)) throw new UserError(t`The active LoRA must be a file inside the LoRA folder. Check the model's options.`);
   return { file, name: path.relative(dir, file).split(path.sep).join("/") };
 }
 
@@ -36,7 +37,7 @@ function workload(width: number, height: number, from?: Source): number {
 
 async function reference(from: Source): Promise<Buffer> {
   const png = await fs.readFile(from.file);
-  return from.fast ? shrink(png, LEAST).catch(() => { throw new UserError("L'immagine è danneggiata."); }) : png;
+  return from.fast ? shrink(png, LEAST).catch(() => { throw new UserError(t`The image is damaged.`); }) : png;
 }
 
 /** Makes one picture at a time and keeps it, whether or not a window is open. */
@@ -59,9 +60,9 @@ export class Studio {
   /** Before starting: size, steps, what this computer did last time, and whether the engine must start first. */
   async estimate(modelId: unknown, asked: unknown, from?: Source): Promise<Estimate> {
     const model = this.q.models.find((m) => m.id === modelId);
-    if (!model) throw new UserError("Modello non trovato.", 404);
-    if (model.kind !== "image") throw new UserError(`${model.name} non genera immagini.`);
-    if (from && !model.sizes?.edit) throw new UserError(`${model.name} non modifica immagini.`);
+    if (!model) throw new UserError(t`Model not found.`, 404);
+    if (model.kind !== "image") throw new UserError(t`${model.name} does not make images.`);
+    if (from && !model.sizes?.edit) throw new UserError(t`${model.name} does not edit images.`);
     const size = from ? editSize(from.width, from.height, model.sizes!.step, model.sizes!.edit!) : asked, why = sizeProblem(size, model.sizes?.step);
     if (why) throw new UserError(why);
     const pixels = workload(...sides(size as string), from), cold = this.cold(model), p = await this.past(model, pixels, cold, !!from);
@@ -70,14 +71,14 @@ export class Studio {
 
   /** `dir`: a folder for this picture only, already checked. `from`: the picture to change as the prompt says. */
   start(body: any, dir?: string, from?: Source): number {
-    if (this.current) throw new UserError("Sto già generando un'immagine.", 409);
+    if (this.current) throw new UserError(t`An image is already being made.`, 409);
     const model = this.q.models.find((m) => m.id === body.model);
-    if (!model) throw new UserError("Modello non trovato.", 404);
-    if (model.kind !== "image") throw new UserError(`${model.name} non genera immagini.`);
+    if (!model) throw new UserError(t`Model not found.`, 404);
+    if (model.kind !== "image") throw new UserError(t`${model.name} does not make images.`);
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-    if (!prompt) throw new UserError("Scrivi una descrizione.");
+    if (!prompt) throw new UserError(t`Write a description.`);
     // The engine would silently round up, and the picture would not be the size written beside it.
-    if (from && !model.sizes?.edit) throw new UserError(`${model.name} non modifica immagini.`);
+    if (from && !model.sizes?.edit) throw new UserError(t`${model.name} does not edit images.`);
     const size = body.size ?? (from ? editSize(from.width, from.height, model.sizes!.step, model.sizes!.edit!) : "1024x1024"), why = sizeProblem(size, model.sizes?.step);
     if (why) throw new UserError(why);
     const [width, height] = sides(size);
@@ -154,7 +155,7 @@ export class Studio {
         steps: request.sample_params.sample_steps, cfg: request.sample_params.guidance.txt_cfg, seed: request.seed, elapsed_s: Math.round((now - began) / 100) / 10, created_at: new Date(now).toISOString(), ...(from ? { edited_from: from.name, original: from.original, ...(from.fast ? { fast: true } : {}) } : {}),
         };
         // Minutes of work must not be lost because a disk was unplugged meanwhile.
-        names.push(await g.save(png, info, dir).catch((err) => { if (dir === g.dir) throw err; note = `${(err as Error).message} L'immagine è in ${g.dir}.`; return g.save(png, info); }));
+        names.push(await g.save(png, info, dir).catch((err) => { if (dir === g.dir) throw err; note = t`${(err as Error).message} The image is in ${g.dir}.`; return g.save(png, info); }));
       }
       if (!note && dir !== g.dir && !this.q.store.config.pictures.seen.includes(dir)) await this.q.store.update((c) => { c.pictures.seen.push(dir); });
       this.version++;
@@ -169,11 +170,11 @@ export class Studio {
     const call = async (method: string, p: string, body?: object): Promise<any> => {
       const r = await fetch(lease.baseUrl + p, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.any([lease.signal, AbortSignal.timeout(15_000)]) });
       const j: any = await r.json().catch(() => ({}));
-      if (r.status === 404 && method === "POST") throw new UserError("Questa versione di stable-diffusion.cpp è troppo vecchia: aggiornala.", 502);
-      if (!r.ok) throw new UserError(String(j.message ?? j.error?.message ?? j.error ?? `Errore ${r.status} dal motore`), 502);
+      if (r.status === 404 && method === "POST") throw new UserError(t`This version of stable-diffusion.cpp is too old: update it.`, 502);
+      if (!r.ok) throw new UserError(String(j.message ?? j.error?.message ?? j.error ?? t`The engine answered with error ${r.status}`), 502);
       return j;
     };
-    const died = (e: unknown) => { throw lease.signal.aborted ? new UserError(`${lease.backend.name} si è chiuso durante la generazione. Guarda il log in Attività.`, 502) : e; };
+    const died = (e: unknown) => { throw lease.signal.aborted ? new UserError(t`${lease.backend.name} stopped while generating. See the log in Activity.`, 502) : e; };
     const { id } = await call("POST", "/sdcpp/v1/img_gen", request).catch(died);
     let seen = "", asked = false, failures = 0;
     for (;;) {
@@ -182,7 +183,7 @@ export class Studio {
       if (j) {
         failures = 0;
         if (j.status === "completed" && !asked) return (j.result?.images ?? []).map((i: any) => i.b64_json);
-        if (["completed", "failed", "cancelled"].includes(j.status)) throw new UserError(asked ? "Generazione annullata." : String(j.error?.message ?? "Il motore non ha generato l'immagine."), 502);
+        if (["completed", "failed", "cancelled"].includes(j.status)) throw new UserError(asked ? t`Generation cancelled.` : String(j.error?.message ?? t`The engine did not make the image.`), 502);
         const p = j.progress ?? {}, now = `${p.stage}|${p.completed}`;
         if (now !== seen) { seen = now; onStage(String(p.stage), p.completed ?? null, p.total ?? null); }
       }

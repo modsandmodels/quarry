@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Backend } from "../types.ts";
 import { num, sleep, splitArgs } from "../util.ts";
 import { CONTEXT, EXTRA, findBinary, healthStatus, parallel } from "./shared.ts";
+import { t } from "../i18n.ts";
 
 /** The main model's progress from one /models/sse line. The small models after it count as the last steps. */
 export function loadEvent(line: string): number | null {
@@ -17,21 +18,22 @@ export function loadEvent(line: string): number | null {
 /** Speeds come from the `timings` in each reply, read by the gateway. */
 export const llamacpp: Backend = {
   id: "llama.cpp", name: "llama.cpp", kind: "text", locate: "folder", overflowsToDisk: false,
-  description: "Motore generico per i file GGUF, su CPU e su quasi tutte le GPU.",
-  homepage: "https://github.com/ggml-org/llama.cpp",
+  description: "General engine for GGUF files, on the CPU and almost any graphics card.",
+  homepage: "https://github.com/ggml-org/llama.cpp", repo: "ggml-org/llama.cpp", program: "llama-server", like: "llama.cpp",
+  build: { target: "llama-server", cuda: ["-DGGML_CUDA=ON"], vulkan: ["-DGGML_VULKAN=ON"] },
   metrics: ["promptTps", "decodeTps", "draftAccepted"],
   options: [
     CONTEXT,
     { key: "kv", label: "KV", type: "select", default: "auto", choices: ["auto", "f16", "q8_0", "q4_0"], basic: true },
-    parallel(0, "0 lascia decidere a llama.cpp. Ognuna può usare tutto il contesto, ma lo spazio è in comune: se finisce, qualcuna aspetta."),
-    { key: "gpuLayers", label: "Layer su GPU", type: "text", default: "auto", help: "auto, all oppure un numero." },
-    { key: "cpuMoe", label: "Layer MoE su CPU", type: "number", default: 0, min: 0, max: 999 },
-    { key: "threads", label: "Thread CPU", type: "number", default: 0, min: 0, max: 1024, help: "0 lascia decidere a llama.cpp." },
-    { key: "mmproj", label: "Proiettore visione", type: "path", default: "", help: "Vuoto: usa quello accanto al modello, se c'è." },
+    parallel(0, "0 lets llama.cpp decide. Each can use the whole context, but the space is shared: when it runs out, some wait."),
+    { key: "gpuLayers", label: "Layers on GPU", type: "text", default: "auto", help: "auto, all or a number." },
+    { key: "cpuMoe", label: "MoE layers on CPU", type: "number", default: 0, min: 0, max: 999 },
+    { key: "threads", label: "CPU threads", type: "number", default: 0, min: 0, max: 1024, help: "0 lets llama.cpp decide." },
+    { key: "mmproj", label: "Vision projector", type: "path", default: "", help: "Empty: uses the one beside the model, if there is one." },
     EXTRA,
   ],
   accepts: (p) => /\.gguf$/i.test(p),
-  detect: (p) => findBinary("llama-server", p, ["", "bin", "build/bin"], "Installa llama.cpp e indica la cartella di llama-server.", ["--version"]),
+  detect: (p) => findBinary("llama-server", p, ["", "bin", "build/bin"], t`Install llama.cpp, or choose the folder of llama-server.`, ["--version"]),
   launch({ binary, model, port, options: o }) {
     const args = ["--model", model.path, "--alias", model.id, "--host", "127.0.0.1", "--port", String(port), "--gpu-layers", String(o.gpuLayers)];
     if (Number(o.context) > 0) args.push("--ctx-size", String(o.context));

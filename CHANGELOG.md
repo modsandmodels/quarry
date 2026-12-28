@@ -2,6 +2,21 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.12.0 - 2026-12-28
+
+The first version meant for everybody.
+
+- Engines install in a click. Quarry picks the package for your graphics card, checks it, tries it, and only then switches to it. It says when a new version is out and what changed, updates in a click, and can go back.
+- Add an engine from its GitHub address: a fork of one Quarry knows, or a new one that brings a `quarry.json`. A fork that publishes no packages is built from its sources.
+- In English and Italian, following the system or as chosen in the settings.
+- Three steps to start, when there is no model yet.
+- Licences with conditions are pointed out before downloading a model, and a model's own licence is shown in its options.
+- A notice when a new Quarry is out. Looking for updates can be turned off.
+- Four voices come with Quarry, the same for every model. **Changed:** they replace those that only came with Ming (`UK_George` and the others).
+- VRAM of Intel cards on Linux, and of AMD and Intel cards on Windows, as far as the system tells.
+- On Windows, requests from other signed-in users are refused.
+- In the window, "Backend" is now "Engines". The API keeps its names.
+
 ## 1.11.0 - 2026-12-28
 
 - [Drama 3](https://huggingface.co/fishaudio/drama-3) in "Voce": it acts. Say how in square brackets, `[whispering]` or `[angry, shouting]`, where the delivery changes. It speaks Italian too. Its licence allows commercial use below USD 500,000 of yearly revenue: read it before using it.

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark">
 <title>Quarry</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css">
@@ -7,9 +7,10 @@
 </head>
 <body>
 <!-- Coding agents: do not drive this page. Read /agents.md: everything here has an HTTP call. -->
-<nav aria-label="Sezioni">
+<nav aria-label="Sections">
   <div class="brand"><img src="/icon.svg" alt="" width="26" height="26">Quarry</div>
   <div id="tabs"></div>
+  <div id="navNews"></div>
   <div id="navDownloads"></div>
   <div id="meters"></div>
 </nav>
@@ -19,7 +20,7 @@
   <section id="view"></section>
 </main>
 <dialog id="dialog"></dialog>
-<dialog id="viewer" aria-label="Immagine"></dialog>
+<dialog id="viewer" aria-label="Image"></dialog>
 <div id="toast" role="alert"></div>
 <script src="/app.js"></script>
 </body>

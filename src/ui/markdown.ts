@@ -17,12 +17,13 @@ export function markdown(text: string, base: string): DocumentFragment {
       if (DROP.has(tag) || depth > 60) continue;
       // Labels set apart by their style alone would run into each other.
       if (/^(SPAN|A)$/.test(tag) && e.hasAttribute("style") && to.lastChild && !/\s$/.test(to.lastChild.textContent!)) to.appendChild(document.createTextNode(" "));
-      if (!KEEP.has(tag)) {
+      if (!KEEP.has(tag) || (tag === "DETAILS" && !e.querySelector(":scope > summary"))) { // without a title the browser would write its own
         copy(e, to, depth + 1);
         if (/^(DIV|SECTION|ARTICLE|HEADER|FOOTER|CENTER)$/.test(tag) && to.lastChild?.nodeType === Node.TEXT_NODE && to.lastChild.textContent!.trim()) to.appendChild(document.createElement("br"));
         continue;
       }
       const made = document.createElement(tag);
+      if (tag === "DETAILS" && e.hasAttribute("open")) made.setAttribute("open", "");
       if (tag === "A") {
         const u = URL.parse(e.getAttribute("href") ?? "", base);
         if (u?.protocol === "https:" && !(e.getAttribute("href") ?? "").startsWith("#")) { const a = made as HTMLAnchorElement; a.href = u.href; a.target = "_blank"; a.rel = "noreferrer"; }

@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { UserError } from "./types.ts";
 import { writeAtomic } from "./util.ts";
+import { t } from "./i18n.ts";
 
 /** The audio.cpp family that times the words of a recording. */
 export const ALIGNER = "qwen3_forced_aligner";
@@ -9,8 +10,6 @@ export const ALIGNER = "qwen3_forced_aligner";
 export interface SpeechTraits {
   /** Languages it speaks, with the names the aligner wants. */
   languages: Record<string, string>;
-  /** Voices that come with the model. */
-  builtin: { id: string; name: string }[];
   session?: Record<string, string>;
   /** Sent with every request. */
   options?: Record<string, number>;
@@ -29,13 +28,11 @@ export interface SpeechTraits {
 export const SPEECH: Record<string, SpeechTraits> = {
   ming3_tts: {
     languages: { en: "English", de: "German", es: "Spanish", fr: "French", ja: "Japanese", ko: "Korean", zh: "Chinese" },
-    builtin: [{ id: "UK_George", name: "George, britannico" }, { id: "US_James", name: "James, americano" }, { id: "UK_Charlotte", name: "Charlotte, britannica" }, { id: "US_Emma", name: "Emma, americana" }],
     // With the cache on, the same voice and seed do not give the same recording twice.
     session: { "ming3_tts.reference_cache": "false" },
   },
   fish_drama3: {
     languages: { en: "English", it: "Italian", de: "German", es: "Spanish", fr: "French", ja: "Japanese", ko: "Korean", pt: "Portuguese", zh: "Chinese" },
-    builtin: [],
     // With all the experts in RAM it still talks faster than real time, and takes about 7 GB of video memory.
     session: { moe_cpu_expert_layers: "40" },
     // Longer pieces than usual, or a direction would be forgotten at the next one; short enough for its memory.
@@ -59,8 +56,14 @@ export const spoken = (text: string): string => text.replace(/\[[^\]\n]*\]|<\/?(
 
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+/** A voice that comes with Quarry: the same for every model. */
+export interface Included { id: string; name: string; text: string; file: string }
+
 export class Voices {
   list: Voice[] = [];
+  included: Included[] = [];
+  /** Where those are. The app and the command line each know. */
+  shipped: string | null = null;
   readonly dir: string;
   constructor(dir: string) { this.dir = dir; }
 
@@ -73,14 +76,16 @@ export class Voices {
       if (v && [v.name, v.text, v.description].every((x) => typeof x === "string")) out.push({ ...v, id });
     }
     this.list = out.sort((a, b) => a.name.localeCompare(b.name));
+    const own = this.shipped;
+    if (own && !this.included.length) this.included = (await Promise.all((await fs.readdir(own).catch(() => [] as string[])).filter((n) => n.endsWith(".json")).sort().map(async (n) => ({ ...JSON.parse(await fs.readFile(path.join(own, n), "utf8")), id: n.slice(0, -5), file: path.join(own, n.replace(/json$/, "wav")) }) as Included)));
   }
 
   file(id: string): string { return path.join(this.dir, `${id}.wav`); }
 
   async add(wav: Buffer, v: Omit<Voice, "id" | "created_at">): Promise<Voice> {
     const name = v.name.trim().slice(0, 80);
-    if (!name) throw new UserError("Dai un nome alla voce.");
-    if (this.list.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw new UserError(`Esiste già una voce di nome "${name}".`, 409);
+    if (!name) throw new UserError(t`Give the voice a name.`);
+    if (this.list.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw new UserError(t`There is already a voice called "${name}".`, 409);
     const base = name.toLowerCase().normalize("NFD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "voce";
     let id = base;
     for (let n = 2; this.list.some((x) => x.id === id); n++) id = `${base}-${n}`;
@@ -93,7 +98,7 @@ export class Voices {
   }
 
   async remove(id: unknown): Promise<void> {
-    if (!this.list.some((v) => v.id === id)) throw new UserError("Voce non trovata.", 404);
+    if (!this.list.some((v) => v.id === id)) throw new UserError(t`Voice not found.`, 404);
     for (const ext of ["json", "wav"]) await fs.rm(path.join(this.dir, `${id}.${ext}`), { force: true });
     await this.load();
   }

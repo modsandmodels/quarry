@@ -1,9 +1,10 @@
 {
   "name": "quarry",
   "productName": "Quarry",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Run and switch local language models, with one API for every engine.",
   "license": "MIT",
+  "repository": "modsandmodels/quarry",
   "private": true,
   "type": "module",
   "main": "dist/app/main.cjs",

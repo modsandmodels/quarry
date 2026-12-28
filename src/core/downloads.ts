@@ -1,18 +1,17 @@
-import { createHash, type Hash } from "node:crypto";
-import { createReadStream, promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
+import { promises as fs } from "node:fs";
 import path from "node:path";
-import { getFile } from "./fetch-file.ts";
+import { digest, fetchVerified, present, sizeOf } from "./fetch-file.ts";
 import type { Hub, HubFile } from "./hub.ts";
 import { UserError } from "./types.ts";
-import { sleep, writeAtomic } from "./util.ts";
+import { writeAtomic } from "./util.ts";
+import { decimal, t } from "./i18n.ts";
 
 type Status = "queued" | "downloading" | "verifying" | "paused" | "error" | "done";
 interface Saved { id: string; repo: string; rev: string; name: string; dir: string; files: HubFile[]; status: Status; error: string | null }
 export interface Download { id: string; repo: string; name: string; dir: string; status: Status; error: string | null; doneBytes: number; totalBytes: number; rate: number | null; etaMs: number | null }
 
 const SPARE = 1 << 30;
-const sizeOf = (f: string) => fs.stat(f).then((s) => (s.isFile() ? s.size : -1), () => 0);
-const present = (f: string) => fs.lstat(f).then(() => true, () => false);
 
 /** One download at a time. It can stop at any moment and go on later from the same byte; a file gets its real name only once its checksum is right. */
 export class Downloads {
@@ -50,9 +49,9 @@ export class Downloads {
   async add(repo: string, rev: string, name: string, files: HubFile[], root: string): Promise<string> {
     const dir = path.join(root, repo.split("/")[1]!), item: Saved = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, repo, rev, name, dir, files, status: "queued", error: null };
     // Names come from a public site: none may leave the folder or hide in it.
-    for (const f of files) if (!f.path.split("/").every((p) => p && !p.startsWith(".") && !/[\\:*?"<>|\0-\x1f]/.test(p))) throw new UserError(`Nome di file non valido: ${f.path}`);
+    for (const f of files) if (!f.path.split("/").every((p) => p && !p.startsWith(".") && !/[\\:*?"<>|\0-\x1f]/.test(p))) throw new UserError(t`Invalid file name: ${f.path}`);
     const mine = new Set(files.map((f) => this.target(item, f)));
-    if (this.items.some((i) => i.status !== "done" && i.files.some((f) => mine.has(this.target(i, f))))) throw new UserError("Questo modello è già tra i download.", 409);
+    if (this.items.some((i) => i.status !== "done" && i.files.some((f) => mine.has(this.target(i, f))))) throw new UserError(t`This model is already being downloaded.`, 409);
     await this.space(item);
     this.items = this.items.filter((i) => i.status !== "done");
     this.items.push(item);
@@ -63,7 +62,7 @@ export class Downloads {
 
   async act(id: string, action: unknown): Promise<void> {
     const i = this.items.find((x) => x.id === id);
-    if (!i) throw new UserError("Download non trovato.", 404);
+    if (!i) throw new UserError(t`Download not found.`, 404);
     if (action === "resume") { if (i.status === "paused" || i.status === "error") { i.status = "queued"; i.error = null; } }
     else if (action === "pause" || action === "cancel") {
       if (i.status !== "done") i.status = "paused";
@@ -76,7 +75,7 @@ export class Downloads {
           for (let d = path.dirname(this.target(i, f)); d.startsWith(i.dir); d = path.dirname(d)) if (!(await fs.rmdir(d).then(() => true, () => false))) break; // only empty folders go
         }
       }
-    } else throw new UserError("Azione sconosciuta.");
+    } else throw new UserError(t`Unknown action.`);
     await this.save();
     this.pump();
   }
@@ -101,7 +100,7 @@ export class Downloads {
     this.samples = [];
     const tick = setInterval(() => { this.samples.push({ at: Date.now(), bytes: this.done.get(i.id) ?? 0 }); if (this.samples.length > 15) this.samples.shift(); this.changed(); }, 1000);
     const work = this.run(i, abort.signal).then(() => { i.status = "done"; }, (e) => {
-      if (this.closed) i.status = "queued"; else if (!abort.signal.aborted) { i.status = "error"; i.error = (e as NodeJS.ErrnoException).code === "ENOSPC" ? "Il disco è pieno. Libera spazio e riprendi." : (e as Error).message; }
+      if (this.closed) i.status = "queued"; else if (!abort.signal.aborted) { i.status = "error"; i.error = (e as NodeJS.ErrnoException).code === "ENOSPC" ? t`The disk is full. Free some space and resume.` : (e as Error).message; }
     }).then(async () => {
       clearInterval(tick);
       this.active = null;
@@ -119,8 +118,8 @@ export class Downloads {
     const s = await fs.statfs(at), free = s.bavail * s.bsize;
     let need = 0;
     for (const f of i.files) if (!(await present(this.target(i, f)))) need += f.size - Math.max(0, await sizeOf(this.part(i, f)));
-    const gib = (n: number) => (n / 2 ** 30).toFixed(1).replace(".", ",");
-    if (need + SPARE > free) throw new UserError(`Spazio insufficiente: servono ${gib(need)} GiB e sul disco ne restano ${gib(free)}.`, 507);
+    const gib = (n: number) => decimal(n / 2 ** 30);
+    if (need + SPARE > free) throw new UserError(t`Not enough space: ${gib(need)} GiB are needed and the disk has ${gib(free)} left.`, 507);
   }
 
   private async run(i: Saved, signal: AbortSignal): Promise<void> {
@@ -132,7 +131,7 @@ export class Downloads {
       if (await present(target)) {
         i.status = "verifying"; this.changed();
         const h = createHash("sha256");
-        if (await sizeOf(target) !== f.size || (await this.digest(target, h, signal, at), h.digest("hex")) !== f.sha256) throw new UserError(`Esiste già un file diverso: ${target}. Quarry non lo sovrascrive.`, 409);
+        if (await sizeOf(target) !== f.size || (await digest(target, h, signal, at), h.digest("hex")) !== f.sha256) throw new UserError(t`A different file is already there: ${target}. Quarry does not overwrite it.`, 409);
         i.status = "downloading";
       } else { await this.fetch(i, f, signal, at); ready.push(f); }
       before += f.size;
@@ -142,54 +141,11 @@ export class Downloads {
     for (const f of ready) await fs.rename(this.part(i, f), this.target(i, f));
   }
 
-  private async digest(file: string, h: Hash, signal: AbortSignal, at: (n: number) => void): Promise<number> {
-    let n = 0;
-    for await (const c of createReadStream(file, { highWaterMark: 1 << 20, signal })) { h.update(c); at(n += c.length); }
-    return n;
-  }
-
   private async fetch(i: Saved, f: HubFile, signal: AbortSignal, at: (n: number) => void): Promise<void> {
-    const part = this.part(i, f);
-    await fs.mkdir(path.dirname(part), { recursive: true });
-    if (await sizeOf(part) > f.size) await fs.rm(part);
-    let hash = createHash("sha256"), pos = 0;
-    if (await present(part)) { i.status = "verifying"; this.changed(); pos = await this.digest(part, hash, signal, at); i.status = "downloading"; }
-    const fh = await fs.open(part, await present(part) ? "r+" : "w+");
-    try {
-      for (let failures = 0; pos < f.size;) {
-        signal.throwIfAborted();
-        const stall = new AbortController(), started = pos;
-        let timer = setTimeout(() => stall.abort(), this.stallMs);
-        try {
-          const r = await getFile(this.hub.fileUrl(i.repo, i.rev, f.path), { ...this.hub.headers(), range: `bytes=${pos}-`, "accept-encoding": "identity" }, AbortSignal.any([signal, stall.signal])), status = r.statusCode!;
-          if (status !== 206 && status !== 200) {
-            r.destroy();
-            const e = this.hub.explain(status, i.repo);
-            if (status !== 429 && status < 500) throw e;
-            throw new Error(e.message);
-          }
-          const from = status === 206 ? Number(/^bytes (\d+)-/.exec(r.headers["content-range"] ?? "")?.[1]) : 0;
-          if (from !== pos) { if (from !== 0) { r.destroy(); throw new Error("Hugging Face ha inviato un'altra parte del file."); } hash = createHash("sha256"); pos = 0; }
-          for await (const c of r as AsyncIterable<Buffer>) {
-            clearTimeout(timer);
-            timer = setTimeout(() => stall.abort(), this.stallMs);
-            if (pos + c.length > f.size) throw new UserError("Hugging Face ha inviato più dati del previsto.", 502);
-            for (let w = 0; w < c.length;) w += (await fh.write(c, w, c.length - w, pos + w)).bytesWritten;
-            hash.update(c);
-            at(pos += c.length);
-          }
-          if (pos < f.size) throw new Error("Connessione interrotta.");
-        } catch (e) {
-          signal.throwIfAborted();
-          if (e instanceof UserError || (e as NodeJS.ErrnoException).code === "ENOSPC") throw e;
-          if (pos > started) failures = 0;
-          if (++failures > 6) throw new UserError("La connessione a Hugging Face continua a interrompersi. Riprendi quando torna: si riparte da qui.", 502);
-          await Promise.race([sleep(Math.min(60_000, this.retryMs * 2 ** (failures - 1))), new Promise((r) => signal.addEventListener("abort", r, { once: true }))]);
-        } finally { clearTimeout(timer); }
-      }
-      await fh.truncate(f.size);
-      await fh.sync();
-    } finally { await fh.close(); }
-    if (hash.digest("hex") !== f.sha256) { await fs.rm(part, { force: true }); throw new UserError(`${path.basename(f.path)} è arrivato danneggiato ed è stato scartato. Riprendi per scaricarlo di nuovo.`, 502); }
+    await fetchVerified({
+      url: this.hub.fileUrl(i.repo, i.rev, f.path), headers: this.hub.headers(), site: "Hugging Face", refused: (status) => this.hub.explain(status, i.repo),
+      part: this.part(i, f), size: f.size, sha256: f.sha256, name: path.basename(f.path), signal, at, stallMs: this.stallMs, retryMs: this.retryMs,
+      checking: (on) => { i.status = on ? "verifying" : "downloading"; this.changed(); },
+    });
   }
 }

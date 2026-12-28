@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { FamilyReader, sizeProblem } from "./sizes.ts";
+import { t } from "./i18n.ts";
 
 export interface FileInfo {
   sizeBytes: number;
@@ -11,6 +12,8 @@ export interface FileInfo {
   family?: string;
   /** Which audio.cpp model it is. Its files are GGUF too, but only that engine reads them. */
   audio?: string;
+  /** As the file declares it. */
+  license?: string;
   /** The picture size a .safetensors declares, as "1024x1024". */
   resolution?: string;
   problem?: string;
@@ -79,7 +82,7 @@ async function value(r: Scan, type: number): Promise<unknown> {
     return undefined;
   }
   const size = SCALAR[type];
-  if (!size) throw new Error("tipo GGUF sconosciuto");
+  if (!size) throw new Error(t`unknown GGUF type`);
   const w = r.ready(size); if (w) await w;
   if (type === 4) return r.u32();
   if (type === 5) return r.i32();
@@ -105,12 +108,12 @@ async function readGguf(file: string, size: number) {
     try {
       await r.ready(20);
       const version = r.u32();
-      if (version < 2) throw new Error(`versione GGUF ${version} non supportata`);
+      if (version < 2) throw new Error(t`GGUF version ${version} is not supported`);
       const tensors = r.u64(), count = r.u64(), meta = new Map<string, unknown>();
       for (let i = 0; i < count; i++) {
         const k = await str(r), w = r.ready(4); if (w) await w;
         const v = await value(r, r.u32());
-        if (v !== undefined && /^general\.(architecture|alignment)$|^audiocpp\.model_spec\.family$|\.(context_length|expert_count)$/.test(k) && meta.size < 64) meta.set(k, v);
+        if (v !== undefined && /^general\.(architecture|alignment|license)$|^audiocpp\.model_spec\.family$|\.(context_length|expert_count)$/.test(k) && meta.size < 64) meta.set(k, v);
         if (r.pos > size) return null;
       }
       let last = 0;
@@ -119,7 +122,7 @@ async function readGguf(file: string, size: number) {
         const name = await str(r, 96);
         let w = r.ready(4); if (w) await w;
         const dims = r.u32();
-        if (dims > 8) throw new Error("descrizione dei tensori non valida");
+        if (dims > 8) throw new Error(t`invalid tensor description`);
         w = r.ready(8 * dims + 12); if (w) await w;
         let count = 1;
         const shape: number[] = [];
@@ -134,7 +137,7 @@ async function readGguf(file: string, size: number) {
       const number = (k: string) => { const v = meta.get(k); return typeof v === "number" ? v : undefined; };
       const architecture = text("general.architecture");
       const align = number("general.alignment") || 32, family = reader.family(path.basename(file));
-      return { dataEnd: last ? Math.ceil(r.pos / align) * align + last : r.pos, info: { architecture, contextLength: number(`${architecture}.context_length`), moe: (number(`${architecture}.expert_count`) ?? 0) > 0, ...(family ? { family } : {}), ...(text("audiocpp.model_spec.family") ? { audio: text("audiocpp.model_spec.family") } : {}) } };
+      return { dataEnd: last ? Math.ceil(r.pos / align) * align + last : r.pos, info: { architecture, ...(text("general.license") ? { license: text("general.license") } : {}), contextLength: number(`${architecture}.context_length`), moe: (number(`${architecture}.expert_count`) ?? 0) > 0, ...(family ? { family } : {}), ...(text("audiocpp.model_spec.family") ? { audio: text("audiocpp.model_spec.family") } : {}) } };
     } catch (e) { if (e instanceof Truncated) return null; throw e; }
   });
 }
@@ -243,50 +246,50 @@ export async function inspect(file: string): Promise<FileInfo> {
   let size: number, stamp: string;
   try {
     const s = await fs.stat(file);
-    if (!s.isFile()) return { sizeBytes: 0, problem: "Il percorso non è un file." };
+    if (!s.isFile()) return { sizeBytes: 0, problem: t`The path is not a file.` };
     size = s.size;
     stamp = `${s.size}-${s.mtimeMs}`;
-  } catch { return { sizeBytes: 0, problem: "File non trovato." }; }
+  } catch { return { sizeBytes: 0, problem: t`File not found.` }; }
 
   const ext = path.extname(file).toLowerCase();
   try {
     if (ext === ".basalt") {
       const b = await head(file, 64);
-      if (b.toString("latin1", 0, 8) !== "BASALTMF") return { sizeBytes: size, problem: "File corrotto: intestazione Basalt non valida." };
-      if (b.length < 64) return { sizeBytes: size, problem: "File incompleto: intestazione troncata." };
+      if (b.toString("latin1", 0, 8) !== "BASALTMF") return { sizeBytes: size, problem: t`Damaged file: invalid Basalt header.` };
+      if (b.length < 64) return { sizeBytes: size, problem: t`Incomplete file: the header is cut short.` };
       const expected = b.readUInt32LE(8) === 2 ? Number(b.readBigUInt64LE(16)) : 0;
-      if (expected > size) return { sizeBytes: size, problem: "File incompleto: la copia o il download si è interrotto." };
+      if (expected > size) return { sizeBytes: size, problem: t`Incomplete file: the copy or download was interrupted.` };
       // Extra facts only: the engine itself decides whether the pack is good.
       return { sizeBytes: size, ...(await once(file, stamp, () => basaltInfo(file, size)).catch(() => ({}))) };
     }
     if (ext === ".gguf") {
-      if ((await head(file, 4)).toString("latin1") !== "GGUF") return { sizeBytes: size, problem: "File corrotto: intestazione GGUF non valida." };
+      if ((await head(file, 4)).toString("latin1") !== "GGUF") return { sizeBytes: size, problem: t`Damaged file: invalid GGUF header.` };
       const parsed = await once(file, stamp, () => readGguf(file, size));
-      if (!parsed) return { sizeBytes: size, problem: "File incompleto: metadati troncati." };
+      if (!parsed) return { sizeBytes: size, problem: t`Incomplete file: the metadata is cut short.` };
       const info: FileInfo = { sizeBytes: size, ...parsed.info };
-      if (parsed.dataEnd > size) info.problem = "File incompleto: la copia o il download si è interrotto.";
+      if (parsed.dataEnd > size) info.problem = t`Incomplete file: the copy or download was interrupted.`;
       const shard = SHARD.exec(file);
       if (shard) {
         for (let i = 2; i <= Number(shard[2]); i++) {
           const part = file.replace(SHARD, `-${String(i).padStart(5, "0")}-of-${shard[2]}.gguf`);
           const s = await fs.stat(part).catch(() => null);
-          if (!s?.isFile()) { info.problem = `Manca una parte del modello: ${path.basename(part)}`; break; }
+          if (!s?.isFile()) { info.problem = t`A part of the model is missing: ${path.basename(part)}`; break; }
           info.sizeBytes += s.size;
           const p = await once(part, `${s.size}-${s.mtimeMs}`, async () => (await head(part, 4)).toString("latin1") === "GGUF" ? readGguf(part, s.size) : null).catch(() => null);
-          if (!p || p.dataEnd > s.size) { info.problem = `Parte incompleta del modello: ${path.basename(part)}`; break; }
+          if (!p || p.dataEnd > s.size) { info.problem = t`A part of the model is incomplete: ${path.basename(part)}`; break; }
         }
       }
       return info;
     }
     if (ext === ".safetensors") return { sizeBytes: size, ...(await once(file, stamp, () => safetensorsInfo(file, size)).catch(() => ({}))) };
     if (ext === ".json") {
-      if (size > 16 << 20) return { sizeBytes: size, problem: "File di configurazione troppo grande." };
+      if (size > 16 << 20) return { sizeBytes: size, problem: t`The configuration file is too large.` };
       // A Strata model names the engine that runs it.
-      try { const exe = JSON.parse(await fs.readFile(file, "utf8"))?.exe; if (typeof exe === "string") return { sizeBytes: size, architecture: exe.split(/[\\/]/).pop() }; } catch { return { sizeBytes: size, problem: "File corrotto: JSON non valido." }; }
+      try { const exe = JSON.parse(await fs.readFile(file, "utf8"))?.exe; if (typeof exe === "string") return { sizeBytes: size, architecture: exe.split(/[\\/]/).pop() }; } catch { return { sizeBytes: size, problem: t`Damaged file: invalid JSON.` }; }
     }
     return { sizeBytes: size };
   } catch (e) {
-    return { sizeBytes: size, problem: `File non leggibile: ${(e as Error).message}` };
+    return { sizeBytes: size, problem: t`The file cannot be read: ${(e as Error).message}` };
   }
 }
 

@@ -2,14 +2,15 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { Detection, Health, Metrics, OptionSpec } from "../types.ts";
 import { getJson, isExecutable, isWindows, num, run, which } from "../util.ts";
+import { t } from "../i18n.ts";
 
 export const exe = (name: string) => (isWindows ? `${name}.exe` : name);
 
-export const CONTEXT: OptionSpec = { key: "context", label: "Contesto", type: "number", default: 0, min: 0, max: 4_194_304, basic: true };
+export const CONTEXT: OptionSpec = { key: "context", label: "Context", type: "number", default: 0, min: 0, max: 4_194_304, basic: true };
 /** Requests answered together. `none` is the value that adds no argument, so the engine starts as it always did. */
 export const parallel = (none: 0 | 1, help: string): OptionSpec =>
-  ({ key: "parallel", label: "Richieste insieme", type: "number", default: none, min: none, max: 64, basic: true, help });
-export const EXTRA: OptionSpec = { key: "extraArgs", label: "Argomenti extra", type: "text", default: "", help: "Aggiunti alla riga di comando del motore." };
+  ({ key: "parallel", label: "Requests at once", type: "number", default: none, min: none, max: 64, basic: true, help });
+export const EXTRA: OptionSpec = { key: "extraArgs", label: "Extra arguments", type: "text", default: "", help: "Added to the engine's command line." };
 
 /** Find an executable: the configured path (file or folder), then PATH. */
 export async function findBinary(name: string, configured: string | undefined, subdirs: string[], hint: string, versionArgs?: string[]): Promise<Detection> {
@@ -19,7 +20,7 @@ export async function findBinary(name: string, configured: string | undefined, s
     const direct = path.basename(configured).toLowerCase() === exe(name).toLowerCase() ? [configured] : [];
     for (const c of [...direct, ...subdirs.map((d) => path.join(configured, d, exe(name)))])
       if (await isExecutable(c)) { found = c; break; }
-    if (!found) return { installed: false, hint: `Eseguibile ${exe(name)} non trovato in ${configured}.` };
+    if (!found) return { installed: false, hint: t`${exe(name)} was not found in ${configured}.` };
   } else found = await which(name);
   if (!found) return { installed: false, hint };
   const out = versionArgs ? await run(found, versionArgs) : null;

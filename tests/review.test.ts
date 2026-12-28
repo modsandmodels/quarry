@@ -1,3 +1,4 @@
+import "./italian.ts";
 // One test for each defect found by the review of 24 December 2026.
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";

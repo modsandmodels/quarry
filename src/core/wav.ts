@@ -1,4 +1,5 @@
 import { UserError } from "./types.ts";
+import { t } from "./i18n.ts";
 
 /** 16-bit PCM, samples of all channels interleaved. */
 export interface Sound { rate: number; channels: number; samples: Int16Array }
@@ -7,7 +8,7 @@ export const isWav = (b: Buffer): boolean => b.length >= 12 && b.toString("latin
 export const seconds = (s: Sound): number => s.samples.length / s.channels / s.rate;
 
 export function readWav(b: Buffer): Sound {
-  const bad = () => new UserError("Il motore non ha restituito un audio WAV a 16 bit.", 502);
+  const bad = () => new UserError(t`The engine did not return a 16-bit WAV recording.`, 502);
   if (!isWav(b)) throw bad();
   let rate = 0, channels = 0;
   for (let at = 12; at + 8 <= b.length;) {

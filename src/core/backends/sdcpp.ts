@@ -1,26 +1,28 @@
 import type { Backend } from "../types.ts";
 import { splitArgs } from "../util.ts";
 import { EXTRA, findBinary } from "./shared.ts";
+import { t } from "../i18n.ts";
 
 /** Optional image component. Never matched by a folder scan: image models are several files the user picks. */
 export const sdcpp: Backend = {
   id: "stable-diffusion.cpp", name: "stable-diffusion.cpp", kind: "image", locate: "folder", overflowsToDisk: false,
-  description: "Componente opzionale per generare immagini.",
-  homepage: "https://github.com/leejet/stable-diffusion.cpp",
+  description: "Makes and edits images.",
+  homepage: "https://github.com/leejet/stable-diffusion.cpp", repo: "leejet/stable-diffusion.cpp", program: "sd-server", like: "stable-diffusion.cpp",
+  build: { target: "sd-server", cuda: ["-DSD_CUDA=ON"], vulkan: ["-DSD_VULKAN=ON"] },
   metrics: [],
   options: [
     { key: "llm", label: "Text encoder", type: "path", default: "" },
-    { key: "llmVision", label: "Proiettore del text encoder", type: "path", default: "" },
+    { key: "llmVision", label: "Text encoder projector", type: "path", default: "" },
     { key: "vae", label: "VAE", type: "path", default: "" },
-    { key: "loraDir", label: "Cartella LoRA", type: "path", default: "" },
-    { key: "lora", label: "LoRA attiva", type: "text", default: "", help: "Nome del file nella cartella LoRA." },
-    { key: "steps", label: "Passi", type: "number", default: 20, min: 1, max: 150, basic: true },
+    { key: "loraDir", label: "LoRA folder", type: "path", default: "" },
+    { key: "lora", label: "Active LoRA", type: "text", default: "", help: "Name of the file in the LoRA folder." },
+    { key: "steps", label: "Steps", type: "number", default: 20, min: 1, max: 150, basic: true },
     { key: "cfg", label: "CFG", type: "number", default: 5, min: 0, max: 30, basic: true },
-    { key: "offload", label: "Tieni i pesi in RAM", type: "switch", default: true },
+    { key: "offload", label: "Keep the weights in RAM", type: "switch", default: true },
     EXTRA,
   ],
   accepts: () => false,
-  detect: (p) => findBinary("sd-server", p, ["", "bin", "build/bin"], "Compila stable-diffusion.cpp con sd-server e indica la cartella."),
+  detect: (p) => findBinary("sd-server", p, ["", "bin", "build/bin"], t`Install stable-diffusion.cpp, or choose the folder of sd-server.`),
   launch({ binary, model, port, options: o }) {
     const args = ["--listen-ip", "127.0.0.1", "--listen-port", String(port), "--diffusion-model", model.path];
     if (o.llm) args.push("--llm", String(o.llm));

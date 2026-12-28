@@ -2,16 +2,19 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { UserError } from "./types.ts";
 import { writeAtomic } from "./util.ts";
+import { t } from "./i18n.ts";
 
 export interface HubFile { path: string; size: number; sha256: string }
 /** One model as a person would choose it: a file, or all the parts of a split one. */
 export interface HubChoice { name: string; size: number; files: HubFile[] }
 export interface HubRepo { id: string; rev: string; url: string; gated: boolean; choices: HubChoice[]; projectors: HubFile[]; about: HubAbout }
 /** What the repository says of itself. null when it does not. */
-export interface HubAbout { downloads: number; likes: number; updated: string | null; license: string | null; architecture: string | null; parameters: number | null; context: number | null; vision: boolean; tags: string[] }
+export interface HubAbout { downloads: number; likes: number; updated: string | null; license: string | null; /** Standard and free of conditions on use, commercial use included. */ open: boolean; architecture: string | null; parameters: number | null; context: number | null; vision: boolean; tags: string[] }
 export interface HubResult { id: string; downloads: number; likes: number; gated: boolean; updated: string | null }
 
 const REPO = /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/;
+/** Hugging Face's names for the licences that let anybody use a model for anything. */
+const OPEN = new Set(["apache-2.0", "mit", "bsd", "bsd-2-clause", "bsd-3-clause", "isc", "unlicense", "cc0-1.0", "cc-by-4.0", "wtfpl", "zlib", "bsl-1.0"]);
 const SORTS = new Set(["downloads", "trendingScore", "likes", "lastModified"]);
 const README_MAX = 400_000, AVATAR_MAX = 3 << 20;
 const text = (v: unknown) => (typeof v === "string" && v ? v : null), count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
@@ -60,43 +63,43 @@ export class Hub {
   headers(token = this.token): Record<string, string> { return { "user-agent": "quarry", ...(token ? { authorization: `Bearer ${token}` } : {}) }; }
 
   async login(token: unknown): Promise<void> {
-    if (typeof token !== "string" || !/^hf_\w{10,}$/.test(token.trim())) throw new UserError("Il token di Hugging Face inizia con \"hf_\". Copialo per intero.");
-    const t = token.trim(), who: any = await this.json("/api/whoami-v2", t);
-    if (typeof who?.name !== "string") throw new UserError("Hugging Face non ha riconosciuto il token.", 502);
-    await writeAtomic(this.file, JSON.stringify({ token: t, user: who.name }) + "\n"); // readable by this user only, like Hugging Face's own tools
-    this.token = t; this.user = who.name;
+    if (typeof token !== "string" || !/^hf_\w{10,}$/.test(token.trim())) throw new UserError(t`A Hugging Face token starts with "hf_". Copy all of it.`);
+    const own = token.trim(), who: any = await this.json("/api/whoami-v2", own);
+    if (typeof who?.name !== "string") throw new UserError(t`Hugging Face did not recognise the token.`, 502);
+    await writeAtomic(this.file, JSON.stringify({ token: own, user: who.name }) + "\n"); // readable by this user only, like Hugging Face's own tools
+    this.token = own; this.user = who.name;
   }
 
   async logout(): Promise<void> { await fs.rm(this.file, { force: true }); this.token = null; this.user = null; }
 
   explain(status: number, repo?: string): UserError {
-    if (status === 401 && !repo) return new UserError("Hugging Face non accetta il token. Creane uno nuovo.", 401);
-    if (status === 401 || status === 403) return new UserError(this.user ? `Per scaricare ${repo ?? "questo modello"} accetta prima le condizioni sulla sua pagina di Hugging Face.` : `${repo ?? "Questo modello"} non esiste oppure richiede l'accesso a Hugging Face.`, 403);
-    if (status === 404) return new UserError("Non trovato su Hugging Face.", 404);
-    if (status === 429) return new UserError("Troppe richieste a Hugging Face. Riprova tra qualche minuto.", 429);
-    return new UserError(`Hugging Face ha risposto con un errore (${status}).`, 502);
+    if (status === 401 && !repo) return new UserError(t`Hugging Face does not accept the token. Create a new one.`, 401);
+    if (status === 401 || status === 403) return new UserError(this.user ? t`To download ${repo ?? t`this model`}, first accept the terms on its Hugging Face page.` : t`${repo ?? t`This model`} does not exist, or needs you to sign in to Hugging Face.`, 403);
+    if (status === 404) return new UserError(t`Not found on Hugging Face.`, 404);
+    if (status === 429) return new UserError(t`Too many requests to Hugging Face. Try again in a few minutes.`, 429);
+    return new UserError(t`Hugging Face answered with an error (${status}).`, 502);
   }
 
   private async get(url: string, token = this.token, repo?: string): Promise<Response> {
     const u = new URL(url, this.base);
-    if (u.origin !== new URL(this.base).origin) throw new UserError("Indirizzo di Hugging Face non valido.", 502);
-    const r = await fetch(u, { headers: this.headers(token), signal: AbortSignal.timeout(15_000) }).catch(() => { throw new UserError("Hugging Face non risponde. Controlla la connessione.", 502); });
+    if (u.origin !== new URL(this.base).origin) throw new UserError(t`Invalid Hugging Face address.`, 502);
+    const r = await fetch(u, { headers: this.headers(token), signal: AbortSignal.timeout(15_000) }).catch(() => { throw new UserError(t`Hugging Face is not answering. Check your connection.`, 502); });
     if (!r.ok) throw this.explain(r.status, repo);
     return r;
   }
   private async json(url: string, token = this.token, repo?: string): Promise<any> {
-    return (await this.get(url, token, repo)).json().catch(() => { throw new UserError("Risposta di Hugging Face non leggibile.", 502); });
+    return (await this.get(url, token, repo)).json().catch(() => { throw new UserError(t`The answer from Hugging Face cannot be read.`, 502); });
   }
 
   async search(text: string, format: string, sort: string, cursor: string | null): Promise<{ items: HubResult[]; next: string | null }> {
-    if (format !== "gguf" && format !== "basalt") throw new UserError("Formato sconosciuto.");
-    if (!SORTS.has(sort)) throw new UserError("Ordine sconosciuto.");
+    if (format !== "gguf" && format !== "basalt") throw new UserError(t`Unknown format.`);
+    if (!SORTS.has(sort)) throw new UserError(t`Unknown order.`);
     const p = new URLSearchParams({ filter: format, sort, direction: "-1", limit: "20" });
     if (text.trim()) p.set("search", text.trim());
     for (const f of ["downloads", "likes", "gated", "lastModified"]) p.append("expand[]", f);
     if (cursor) p.set("cursor", cursor);
     const r = await this.get(`/api/models?${p}`), list: any = await r.json().catch(() => null), more = next(r);
-    if (!Array.isArray(list)) throw new UserError("Risposta di Hugging Face non leggibile.", 502);
+    if (!Array.isArray(list)) throw new UserError(t`The answer from Hugging Face cannot be read.`, 502);
     return {
       items: list.filter((m) => REPO.test(m?.id)).map((m) => ({ id: m.id, downloads: Number(m.downloads) || 0, likes: Number(m.likes) || 0, gated: Boolean(m.gated), updated: m.lastModified ?? null })),
       next: more && new URL(more, this.base).searchParams.get("cursor"),
@@ -104,20 +107,20 @@ export class Hub {
   }
 
   async repo(id: string, rev?: string): Promise<HubRepo> {
-    if (!REPO.test(id)) throw new UserError("Il nome deve essere come \"autore/modello\".");
-    if (rev !== undefined && !/^[0-9a-f]{40}$/.test(rev)) throw new UserError("Versione non valida.");
+    if (!REPO.test(id)) throw new UserError(t`The name must look like "author/model".`);
+    if (rev !== undefined && !/^[0-9a-f]{40}$/.test(rev)) throw new UserError(t`Invalid version.`);
     const info = await this.json(`/api/models/${id}`, this.token, id), sha = rev ?? info.sha;
-    if (!/^[0-9a-f]{40}$/.test(sha)) throw new UserError("Risposta di Hugging Face non leggibile.", 502);
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new UserError(t`The answer from Hugging Face cannot be read.`, 502);
     const files: HubFile[] = [];
     let url: string | null = `/api/models/${id}/tree/${sha}?recursive=true`;
     for (let page = 0; url && page < 20; page++) {
       const r: Response = await this.get(url, this.token, id), list: any = await r.json().catch(() => null);
-      if (!Array.isArray(list)) throw new UserError("Risposta di Hugging Face non leggibile.", 502);
+      if (!Array.isArray(list)) throw new UserError(t`The answer from Hugging Face cannot be read.`, 502);
       for (const f of list) if (f?.type === "file" && typeof f.path === "string" && /^[0-9a-f]{64}$/.test(f.lfs?.oid) && Number.isSafeInteger(f.lfs.size)) files.push({ path: f.path, size: f.lfs.size, sha256: f.lfs.oid });
       url = next(r);
     }
     return { id, rev: sha, url: `${this.base}/${id}`, gated: Boolean(info.gated), ...choicesOf(files), about: {
-      downloads: Number(info.downloads) || 0, likes: Number(info.likes) || 0, updated: text(info.lastModified), license: text(info.cardData?.license_name) ?? text(info.cardData?.license),
+      downloads: Number(info.downloads) || 0, likes: Number(info.likes) || 0, updated: text(info.lastModified), license: text(info.cardData?.license_name) ?? text(info.cardData?.license), open: !info.gated && !text(info.cardData?.license_name) && OPEN.has(String(info.cardData?.license)),
       architecture: text(info.gguf?.architecture), parameters: count(info.gguf?.total), context: count(info.gguf?.context_length), vision: info.pipeline_tag === "image-text-to-text",
       tags: Array.isArray(info.tags) ? info.tags.filter((t: unknown) => typeof t === "string") : [],
     } };
@@ -125,8 +128,8 @@ export class Hub {
 
   /** The description as its author wrote it, without the header meant for the site. Untrusted: the window cleans it. */
   async readme(id: string, rev: string): Promise<string> {
-    if (!REPO.test(id) || !/^[0-9a-f]{40}$/.test(rev)) throw new UserError("Repository non valido.");
-    const r = await fetch(this.fileUrl(id, rev, "README.md"), { headers: this.headers(), signal: AbortSignal.timeout(15_000) }).catch(() => { throw new UserError("Hugging Face non risponde. Controlla la connessione.", 502); });
+    if (!REPO.test(id) || !/^[0-9a-f]{40}$/.test(rev)) throw new UserError(t`Invalid repository.`);
+    const r = await fetch(this.fileUrl(id, rev, "README.md"), { headers: this.headers(), signal: AbortSignal.timeout(15_000) }).catch(() => { throw new UserError(t`Hugging Face is not answering. Check your connection.`, 502); });
     if (r.status === 404) { await r.body?.cancel(); return ""; }
     if (!r.ok) { await r.body?.cancel(); throw this.explain(r.status, id); }
     return (await limited(r, README_MAX)).toString("utf8").replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/, "");

@@ -1,4 +1,5 @@
 /** Everything a backend has to tell Quarry. See docs/backends.md. */
+import type { Accel } from "./packages.ts";
 import type { ModelSizes } from "./sizes.ts";
 
 export type Kind = "text" | "image" | "speech";
@@ -31,11 +32,13 @@ export interface Model {
   /** true/false when the file says so, undefined when unknown. */
   moe?: boolean;
   vision?: boolean;
+  /** As its file declares it. */
+  license?: string;
   /** The engine answers one request at a time with this model, whatever it is asked. */
   single?: boolean;
   /** Picture sizes, for image models. */
   sizes?: ModelSizes;
-  /** For voice models: which one it is, the languages it speaks and the voices it brings. */
+  /** For voice models: which one it is, the languages it speaks and the voices that come with Quarry. */
   speech?: { family: string; languages: string[]; builtin: { id: string; name: string }[]; /** Acts out [stage directions]. */ cues: boolean };
   /** Why the model cannot be loaded, in words for the user. */
   problem?: string;
@@ -79,6 +82,8 @@ export interface LaunchContext {
   model: Model;
   port: number;
   options: Options;
+  /** What the installed package runs on, when Quarry installed it. */
+  accel?: Accel;
 }
 
 export interface Launch {
@@ -110,6 +115,18 @@ export interface Backend {
   metrics: MetricName[];
   /** The engine can run a model larger than free memory (it reads the rest from disk). */
   overflowsToDisk: boolean;
+  /** Where it is published on GitHub, for engines Quarry can install. */
+  repo?: string;
+  /** Name of its executable, without ".exe". */
+  program?: string;
+  /** Kinds of package to choose before the usual ones. */
+  prefer?: Accel[];
+  /** How to build it with cmake, for copies that publish no packages. */
+  build?: { target: string; cuda?: string[]; vulkan?: string[] };
+  /** The built-in engine it works like: itself, for that one. */
+  like?: string;
+  /** Added by the user, as a file in the backends folder. */
+  added?: boolean;
   /** Models, by architecture, that the engine only runs one request at a time. */
   single?: RegExp;
   accepts(path: string): boolean;

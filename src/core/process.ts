@@ -3,6 +3,7 @@ import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { type Launch, UserError } from "./types.ts";
 import { isWindows, run, sleep, writeAtomic } from "./util.ts";
+import { t } from "./i18n.ts";
 
 const CUDA_DIRS = ["/opt/cuda/bin", "/usr/local/cuda/bin"];
 
@@ -58,8 +59,8 @@ export class EngineProcess {
     }
     this.exited = new Promise((resolve) => {
       const done = (text: string) => { this.exitText ??= text; resolve(); };
-      this.child.once("error", (e) => done(`avvio non riuscito: ${e.message}`));
-      this.child.once("exit", (code, sig) => done(sig ? `terminato dal segnale ${sig}` : `terminato con codice ${code}`));
+      this.child.once("error", (e) => done(t`it did not start: ${e.message}`));
+      this.child.once("exit", (code, sig) => done(sig ? t`ended by signal ${sig}` : t`ended with code ${code}`));
     });
     if (this.pid) this.recorded = writeAtomic(pidFile, JSON.stringify({ pid: this.pid, port, command: launch.command })).catch(() => {});
   }
@@ -69,7 +70,7 @@ export class EngineProcess {
   async stop(graceMs = 15_000): Promise<void> {
     if (!this.pid) return;
     // The record stays if the engine does: the next start tries again.
-    if (!(await killTree(this.pid, graceMs, () => this.exitText !== null))) throw new UserError(`Il motore (processo ${this.pid}) non si chiude: la sua memoria è ancora occupata. Riprova.`, 500);
+    if (!(await killTree(this.pid, graceMs, () => this.exitText !== null))) throw new UserError(t`The engine (process ${this.pid}) will not stop: its memory is still in use. Try again.`, 500);
     await this.recorded;
     if ((await readRecord(this.pidFile))?.pid === this.pid) await fs.rm(this.pidFile, { force: true });
   }

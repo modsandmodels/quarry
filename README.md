@@ -2,24 +2,27 @@
 
 Run and switch local language models from one small desktop app, with any engine, on Linux and Windows.
 
+![The Engines page: llama.cpp is installed, the others are one click away](docs/images/engines.jpg)
+
 - **Pick a model anywhere.** Quarry serves one OpenAI-compatible address. The first message to a model loads it and unloads the previous one.
-- **Bring your own engine.** [llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt), [Strata](https://github.com/Niko1221/Strata), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [audio.cpp](https://github.com/0xShug0/audio.cpp) are optional. A new one is [one JSON file](docs/backends.md).
+- **Any engine, kept up to date.** [llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [audio.cpp](https://github.com/0xShug0/audio.cpp) install in a click, with the package that suits your graphics card. [Strata](https://github.com/Niko1221/Strata) works too. Paste a GitHub address to add a fork, or [a new engine](docs/backends.md#adding-one-from-github), and read what changed before each update.
 - **Measured numbers only.** Prompt and decode speed, expert hits, VRAM and RAM come from the engine and the system. What an engine does not report is shown as not available.
-- **Download from Hugging Face.** Search, choose a version, pause and resume. Every file is checked against its SHA-256.
+- **Download from Hugging Face.** Search, choose a version, pause and resume. Every file is checked against its SHA-256, and licences with conditions are pointed out.
 - **Coding agents.** One table decides which models OpenCode, [dsh](https://github.com/deepseek-ai/deepseek-harness) and [pi](https://github.com/earendil-works/pi) see. An optional [skill](docs/api.md#pictures-and-downloads) teaches agents to manage Quarry themselves.
 - **Images.** Progress with a time estimate, and a gallery where pictures can be edited, every version kept.
 - **Voices.** Texts read aloud, with voices made from a description that stay the same from one recording to the next, and directions such as `[whispering]` for models that can act.
 - **Models as tools.** An [MCP server](docs/api.md#tools-for-other-models) lets other models use yours, after checking memory and what is loaded every time.
 - **OpenCode built in.** Your models appear in [OpenCode](docs/opencode.md), with live metrics in OpenCode Desktop.
 
-The interface is in Italian.
+In English and Italian.
 
 ## Start
 
-1. Install one engine and open Quarry.
-2. In **Backend**, choose the folder where the engine is installed. An engine already on `PATH` is found by itself.
-3. In **Modelli**, choose the folder with your `.gguf` or `.basalt` files.
-4. Press **Carica**, or send a message:
+Download the latest version from [Releases](https://github.com/modsandmodels/quarry/releases): the installer for Windows, the AppImage for Linux. Quarry then walks you through an engine, a folder and a first model.
+
+On Windows the installer is not signed, so SmartScreen warns about it: check the file against `SHA256SUMS.txt`, then choose **More info** and **Run anyway**. On Linux make the AppImage executable first.
+
+Then send a message from any program that speaks OpenAI's language:
 
 ```sh
 curl http://127.0.0.1:7411/v1/chat/completions -H "Content-Type: application/json" \
@@ -28,31 +31,23 @@ curl http://127.0.0.1:7411/v1/chat/completions -H "Content-Type: application/jso
 
 Closing the window leaves Quarry in the tray, so other programs keep working. Quitting from the tray unloads the model. `quarry --hidden` starts in the tray only.
 
-**Impostazioni** can start Quarry with the computer (in the tray, with no model loaded) and unload a model after some time without requests.
+**Settings** can start Quarry with the computer (in the tray, with no model loaded) and unload a model after some time without requests.
 
 ## Good to know
 
 - One model is loaded at a time. Requests for another model wait for the running ones, then swap.
 - Quarry checks the file, the engine and the settings before it unloads the current model, and free memory before it loads the next.
-- The server listens on `127.0.0.1` only and refuses requests from websites. On Linux it also refuses other users of the same computer. Windows gives no simple way to tell them apart: there, do not run Quarry on a computer you share while others are signed in.
+- The server listens on `127.0.0.1` only and refuses requests from websites. It also refuses other users of the same computer, on Linux and on Windows.
+- VRAM is read on NVIDIA and AMD cards, and on Intel cards as far as the system tells. On Windows, with several AMD or Intel cards, only the total is known.
+- Once a day Quarry asks GitHub for new versions, and nothing else leaves your computer unless you search or download. You can turn that off.
 - Settings are in `~/.config/quarry` (Linux) or `%APPDATA%\Quarry` (Windows).
 
 ## Develop
 
-Needs Node.js 24 or newer.
+See [CONTRIBUTING.md](CONTRIBUTING.md). To build the packages: `npm run dist:linux`, or `npm run dist:win` (on Linux this needs Wine). `scripts/install-linux.sh` adds the AppImage to the menu.
 
-```sh
-npm install
-npm install-scripts approve electron esbuild   # npm 12 and newer
-npm test
-npm start
-npm run dist:linux    # AppImage and tar.gz in release/
-scripts/install-linux.sh   # menu entry and icon for the AppImage
-npm run dist:win      # installer and zip; on Linux this needs Wine
-```
-
-[Changelog](CHANGELOG.md) · [API](docs/api.md) · [Backends](docs/backends.md) · [OpenCode](docs/opencode.md)
+[Changelog](CHANGELOG.md) · [API](docs/api.md) · [Engines](docs/backends.md) · [OpenCode](docs/opencode.md)
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). See also [third-party software](THIRD_PARTY.md) and [security](SECURITY.md).

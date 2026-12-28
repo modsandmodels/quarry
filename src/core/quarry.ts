@@ -13,15 +13,18 @@ import { isProfile } from "./loading.ts";
 import { findModelFiles, findProjector, inspect, keepKnown } from "./modelfile.ts";
 import { type AgentId, agents, writeGuide } from "./agents.ts";
 import { Downloads } from "./downloads.ts";
+import { Engines } from "./engines.ts";
+import { Newspaper } from "./news.ts";
 import { Mcp } from "./mcp.ts";
 import { Hub } from "./hub.ts";
 import { reapOrphan } from "./process.ts";
 import { type SizeChoice, sizeProblem, sizesOf } from "./sizes.ts";
 import { type SavedModel, Store } from "./store.ts";
-import { readSystem, type SystemInfo } from "./system.ts";
+import { freeMiB as unused, readSystem, type SystemInfo } from "./system.ts";
 import type { Backend, Detection, Model, Options } from "./types.ts";
 import { contextOf, UserError } from "./types.ts";
 import { eachLimited, writeAtomic } from "./util.ts";
+import { decimal, t, tr } from "./i18n.ts";
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "modello";
 const POLL_MS = 1500;
@@ -39,6 +42,7 @@ export class Quarry {
   models: Model[] = [];
   system: SystemInfo = { ram: { usedMiB: 0, totalMiB: 0, availableMiB: 0 }, gpus: [], engine: null };
   notices: string[] = [];
+  private reaped = "";
   /** Why an agent's settings could not be written, by agent. */
   agentErrors: Partial<Record<AgentId | "guide", string>> = {};
   agentsFound: Partial<Record<AgentId, boolean>> = {};
@@ -75,6 +79,8 @@ export class Quarry {
   readonly voices: Voices;
   readonly speaker = new Speaker(this);
   readonly mcp = new Mcp(this);
+  readonly engines: Engines;
+  readonly news: Newspaper;
   /** The word aligner found among the models. */
   private aligner = "";
   /** The port in use, which a new setting changes only at the next start. */
@@ -87,6 +93,8 @@ export class Quarry {
     this.voices = new Voices(path.join(home, "voices"));
     this.hub = new Hub(home);
     this.downloads = new Downloads(home, this.hub, () => this.changed(), () => this.refresh());
+    this.engines = new Engines(this);
+    this.news = new Newspaper(this.engines.github);
     this.loadsFile = path.join(home, "loads.json");
     this.engine = new Engine({
       ...engineOptions, pidFile: path.join(home, "engine.json"), onChange: () => { this.engineChanges++; this.changed(); },
@@ -104,16 +112,17 @@ export class Quarry {
       await this.store.load();
       const loads = await fs.readFile(this.loadsFile, "utf8").then(JSON.parse).catch(() => null);
       if (loads && typeof loads === "object" && !Array.isArray(loads)) this.loads = loads;
-      if (await reapOrphan(path.join(this.home, "engine.json"))) this.notices.push("Chiuso un motore rimasto acceso dalla sessione precedente.");
+      if (await reapOrphan(path.join(this.home, "engine.json"))) this.notices.push(this.reaped = t`Stopped an engine left running by the previous session.`);
       await this.hub.load();
       await this.voices.load();
       await this.refresh();
     } finally { this.markReady(); }
     await this.downloads.start();
+    this.engines.start();
     this.timer = setInterval(() => void this.tick(), POLL_MS);
   }
 
-  async close(): Promise<void> { clearInterval(this.timer); const drawing = Promise.all([this.studio.close(), this.speaker.close()]); await Promise.all([this.engine.close(), this.downloads.close()]); await drawing; }
+  async close(): Promise<void> { clearInterval(this.timer); const drawing = Promise.all([this.studio.close(), this.speaker.close()]); await Promise.all([this.engine.close(), this.downloads.close(), this.engines.close()]); await drawing; }
 
   private async tick(): Promise<void> {
     const idle = this.store.config.idleMinutes, e = this.engine;
@@ -132,7 +141,7 @@ export class Quarry {
         this.lastReading = Date.now();
         this.readAt = at;
         this.changed();
-      } catch (e) { this.engine.log(`[quarry] lettura metriche non riuscita: ${(e as Error).message}`); }
+      } catch (e) { this.engine.log(t`[quarry] could not read the metrics: ${(e as Error).message}`); }
       finally { this.reading = null; }
     })();
   }
@@ -162,8 +171,8 @@ export class Quarry {
     const user = await loadManifests(path.join(this.home, "backends"));
     const taken = new Set(builtin.map((b) => b.id));
     this.backends = [...builtin, ...user.backends.filter((b) => !taken.has(b.id))];
-    this.notices = [...this.notices.filter((n) => n.startsWith("Chiuso")), ...(this.store.warning ? [this.store.warning] : []), ...user.errors,
-      ...user.backends.filter((b) => taken.has(b.id)).map((b) => `Il backend "${b.id}" esiste già: il file dell'utente è ignorato.`)];
+    this.notices = [...this.notices.filter((n) => n === this.reaped), ...(this.store.warning ? [this.store.warning] : []), ...user.errors,
+      ...user.backends.filter((b) => taken.has(b.id)).map((b) => t`The engine "${b.id}" already exists: the added one is ignored.`)];
     this.detections = Object.fromEntries(await Promise.all(this.backends.map(async (b) =>
       [b.id, await b.detect(c.backends[b.id]?.path).catch((e): Detection => ({ installed: false, hint: (e as Error).message }))] as const)));
 
@@ -198,32 +207,32 @@ export class Quarry {
     const options: Options = Object.fromEntries((b?.options ?? []).map((o) => [o.key, m.options?.[o.key] ?? o.default]));
     const speech = b?.kind === "speech" ? SPEECH[info.audio ?? ""] : undefined;
     let vision = options.vision !== undefined ? options.vision !== "off" : false;
-    if (b?.id === "llama.cpp") vision = Boolean(options.mmproj || (await findProjector(m.path)));
+    if (b?.like === "llama.cpp") vision = Boolean(options.mmproj || (await findProjector(m.path)));
     return {
       id: m.id, path: m.path, name: m.name ?? path.basename(m.path).replace(/(-00001-of-\d+)?\.\w+$/, ""), backend: b?.id ?? m.backend ?? "",
-      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, moe: info.moe, vision, ...(info.architecture && b?.single?.test(info.architecture) ? { single: true } : {}), ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
-      ...(speech ? { speech: { family: info.audio!, languages: Object.keys(speech.languages), builtin: speech.builtin, cues: speech.cues === true } } : {}),
-      problem: info.problem ?? (b?.kind === "speech" && !speech ? `Quarry non sa usare questo modello audio${info.audio ? ` (${info.audio})` : ""}.` : undefined) ?? (b ? undefined : "Nessun backend legge questo formato."),
+      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, ...(info.license ? { license: info.license } : {}), moe: info.moe, vision, ...(info.architecture && b?.single?.test(info.architecture) ? { single: true } : {}), ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
+      ...(speech ? { speech: { family: info.audio!, languages: Object.keys(speech.languages), builtin: this.voices.included.map(({ id, name }) => ({ id, name: tr(name) })), cues: speech.cues === true } } : {}),
+      problem: info.problem ?? (b?.kind === "speech" && !speech ? t`Quarry cannot use this audio model${info.audio ? ` (${info.audio})` : ""}.` : undefined) ?? (b ? undefined : t`No engine reads this format.`),
     };
   }
 
   private async prepare(id: string): Promise<Prepared> {
     const known = this.models.find((m) => m.id === id);
-    if (!known) throw new UserError(`Modello "${id}" sconosciuto. Disponibili: ${this.models.map((m) => m.id).join(", ") || "nessuno"}.`, 404);
+    if (!known) throw new UserError(t`Unknown model "${id}". Available: ${this.models.map((m) => m.id).join(", ") || "nessuno"}.`, 404);
     const backend = this.backend(known.backend);
-    if (!backend) throw new UserError(known.problem ?? "Backend sconosciuto.");
+    if (!backend) throw new UserError(known.problem ?? t`Unknown engine.`);
     // The disk may have changed since the last scan.
     const { problem, sizeBytes } = await inspect(known.path);
     if (problem) throw new UserError(`${known.name}: ${problem}`, 422);
     const det = await backend.detect(this.store.config.backends[backend.id]?.path);
-    if (!det.installed || !det.path) throw new UserError(`${backend.name} non è installato. ${det.hint ?? ""}`.trim(), 424);
+    if (!det.installed || !det.path) throw new UserError(t`${backend.name} is not installed. ${det.hint ?? ""}`.trim(), 424);
     const model = { ...known, sizeBytes, options: { ...known.options } };
-    if (backend.id === "llama.cpp" && !model.options.mmproj) model.options.mmproj = (await findProjector(model.path)) ?? "";
+    if (backend.like === "llama.cpp" && !model.options.mmproj) model.options.mmproj = (await findProjector(model.path)) ?? "";
     if (model.kind === "speech" && !model.options.aligner) model.options.aligner = this.aligner;
     if ("context" in model.options) model.options.context = contextOf(model);
     if (model.single) model.options.parallel = backend.options.find((o) => o.key === "parallel")!.default; // the engine would refuse to start
     const binary = det.path;
-    const launch = (port: number) => backend.launch({ binary, model, port, options: model.options });
+    const launch = (port: number) => backend.launch({ binary, model, port, options: model.options, accel: this.store.config.backends[backend.id]?.installed?.kind });
     launch(1); // malformed options fail here, before the running model is stopped
     return { model, backend, binary, launch };
   }
@@ -233,32 +242,32 @@ export class Quarry {
 
   /** Whether a model could be loaded, counting on what the current one would give back. The load itself looks again. */
   async room(m: Model): Promise<{ fits: boolean; needMiB: number; freeMiB: number }> {
-    const { ram, gpus, engine } = await readSystem(this.engine.pid), spill = this.backend(m.backend)?.overflowsToDisk ?? false, room = gpus.map((g) => Math.max(0, g.totalMiB - g.usedMiB));
+    const { ram, gpus, engine } = await readSystem(this.engine.pid), spill = this.backend(m.backend)?.overflowsToDisk ?? false, room = gpus.map(unused);
     const needMiB = m.sizeBytes / (1 << 20), freeMiB = ram.availableMiB + (engine?.ramMiB ?? 0) + (engine?.vramMiB ?? 0) + (spill ? Math.max(0, ...room) : room.reduce((a, b) => a + b, 0));
     return { fits: spill || needMiB <= freeMiB, needMiB, freeMiB };
   }
 
   private async checkMemory({ model, backend }: Prepared): Promise<string | null> {
     const { ram, gpus } = await readSystem();
-    const room = gpus.map((g) => Math.max(0, g.totalMiB - g.usedMiB));
+    const room = gpus.map(unused);
     // Refuse only what cannot fit even across all cards; engines that overflow to disk use one.
     const vram = backend.overflowsToDisk ? Math.max(0, ...room) : room.reduce((a, b) => a + b, 0);
     const need = model.sizeBytes / (1 << 20), free = ram.availableMiB + vram;
     if (need <= free) return null;
-    const gib = (n: number) => (n / 1024).toFixed(1).replace(".", ",");
-    const text = `${model.name} occupa ${gib(need)} GiB, ma sono liberi ${gib(ram.availableMiB)} GiB di RAM e ${gib(vram)} GiB di VRAM.`;
-    if (!backend.overflowsToDisk) throw new UserError(`Memoria insufficiente. ${text} Chiudi altri programmi o scegli un modello più piccolo.`, 507);
-    return `${text} Una parte verrà letta dal disco e sarà più lento.`;
+    const gib = (n: number) => decimal(n / 1024);
+    const text = t`${model.name} takes ${gib(need)} GiB, but ${gib(ram.availableMiB)} GiB of RAM and ${gib(vram)} GiB of VRAM are free.`;
+    if (!backend.overflowsToDisk) throw new UserError(t`Not enough memory. ${text} Close other programs or choose a smaller model.`, 507);
+    return t`${text} Part of it will be read from the disk, and it will be slower.`;
   }
 
   async saveModel(id: string, patch: { name?: string; backend?: string; options?: Options; hidden?: boolean; sizes?: SizeChoice | null; size?: string }): Promise<void> {
     const cur = this.models.find((m) => m.id === id);
-    if (!cur) throw new UserError("Modello non trovato.", 404);
+    if (!cur) throw new UserError(t`Model not found.`, 404);
     const b = this.backend(patch.backend ?? cur.backend);
-    if (!b) throw new UserError("Backend sconosciuto.");
+    if (!b) throw new UserError(t`Unknown engine.`);
     const options = patch.options && checkOptions(b, patch.options);
     const sizes = patch.sizes && checkSizes(cur, patch.sizes);
-    const wrong = patch.size === undefined ? null : cur.sizes ? sizeProblem(patch.size, cur.sizes.step) : `${cur.name} non genera immagini.`;
+    const wrong = patch.size === undefined ? null : cur.sizes ? sizeProblem(patch.size, cur.sizes.step) : t`${cur.name} does not make images.`;
     if (wrong) throw new UserError(wrong);
     await this.store.update((c) => {
       let m = c.models.find((x) => x.id === id);
@@ -275,12 +284,12 @@ export class Quarry {
 
   async addModel(file: string, backend?: string): Promise<string> {
     const p = path.resolve(file);
-    if (backend && !this.backend(backend)) throw new UserError("Backend sconosciuto.");
+    if (backend && !this.backend(backend)) throw new UserError(t`Unknown engine.`);
     const info = await inspect(p);
     if (info.problem) throw new UserError(info.problem);
     if (!backend && (/\.safetensors$/i.test(p) || info.family || (info.architecture && NOT_LANGUAGE.test(info.architecture)))) backend = this.backends.find((b) => b.kind === "image")?.id;
     if (!backend && info.audio) backend = "audio.cpp";
-    if (!backend && !this.backends.some((b) => b.accepts(p))) throw new UserError("Nessun backend legge questo formato.");
+    if (!backend && !this.backends.some((b) => b.accepts(p))) throw new UserError(t`No engine reads this format.`);
     const old = this.store.config.models.find((m) => m.path === p) ?? this.models.find((m) => m.path === p);
     const base = old?.id ?? slug(path.basename(p).replace(/\.\w+$/, ""));
     let id = base;
@@ -296,9 +305,9 @@ export class Quarry {
 
   /** Forget a model. The file on disk is never touched. */
   async removeModel(id: string): Promise<void> {
-    if (this.engine.state.model === id && this.engine.state.status !== "error") throw new UserError("Scarica prima il modello.", 409);
+    if (this.engine.state.model === id && this.engine.state.status !== "error") throw new UserError(t`Unload the model first.`, 409);
     const m = this.models.find((x) => x.id === id);
-    if (!m) throw new UserError("Modello non trovato.", 404);
+    if (!m) throw new UserError(t`Model not found.`, 404);
     const scanned = (await Promise.all(this.store.config.modelDirs.map((d) => findModelFiles(d)))).flat().includes(m.path);
     await this.store.update((c) => {
       c.models = c.models.filter((x) => x.id !== id);
@@ -326,12 +335,12 @@ export class Quarry {
 /** What the user asked for, reduced to what differs from the model's own sizes. */
 function checkSizes(m: Model, input: SizeChoice): SizeChoice {
   const s = m.sizes;
-  if (!s) throw new UserError(`${m.name} non genera immagini.`);
-  if (![input.added, input.hidden].every(Array.isArray)) throw new UserError("I formati non sono validi.");
+  if (!s) throw new UserError(t`${m.name} does not make images.`);
+  if (![input.added, input.hidden].every(Array.isArray)) throw new UserError(t`The sizes are not valid.`);
   const added = [...new Set(input.added)].filter((x) => !s.native.includes(x)), hidden = [...new Set(input.hidden)].filter((x) => s.native.includes(x));
   for (const x of added) { const why = sizeProblem(x, s.step); if (why) throw new UserError(why); }
-  if (added.length > 100) throw new UserError("Troppi formati.");
-  if (!added.length && hidden.length === s.native.length) throw new UserError("Lascia almeno un formato.");
+  if (added.length > 100) throw new UserError(t`Too many sizes.`);
+  if (!added.length && hidden.length === s.native.length) throw new UserError(t`Keep at least one size.`);
   return { added, hidden };
 }
 
@@ -339,11 +348,11 @@ export function checkOptions(b: Backend, input: Options): Options {
   const out: Options = {};
   for (const [k, v] of Object.entries(input)) {
     const o = b.options.find((x) => x.key === k);
-    if (!o) throw new UserError(`Opzione sconosciuta per ${b.name}: ${k}.`);
+    if (!o) throw new UserError(t`Unknown option for ${b.name}: ${k}.`);
     const want = o.type === "number" ? "number" : o.type === "switch" ? "boolean" : "string";
-    if (typeof v !== want || (typeof v === "number" && !Number.isFinite(v))) throw new UserError(`Valore non valido per "${o.label}".`);
-    if (typeof v === "number" && ((o.min !== undefined && v < o.min) || (o.max !== undefined && v > o.max))) throw new UserError(`"${o.label}" deve essere tra ${o.min} e ${o.max}.`);
-    if (o.type === "select" && !o.choices?.includes(v as string)) throw new UserError(`"${o.label}" non accetta "${v}".`);
+    if (typeof v !== want || (typeof v === "number" && !Number.isFinite(v))) throw new UserError(t`Invalid value for "${tr(o.label)}".`);
+    if (typeof v === "number" && ((o.min !== undefined && v < o.min) || (o.max !== undefined && v > o.max))) throw new UserError(t`"${tr(o.label)}" must be between ${o.min} and ${o.max}.`);
+    if (o.type === "select" && !o.choices?.includes(v as string)) throw new UserError(t`"${tr(o.label)}" does not accept "${v}".`);
     out[k] = v;
   }
   return out;

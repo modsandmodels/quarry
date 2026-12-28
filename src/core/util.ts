@@ -3,6 +3,7 @@ import { constants, promises as fs } from "node:fs";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { t } from "./i18n.ts";
 
 export const isWindows = process.platform === "win32";
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -92,7 +93,7 @@ export function splitArgs(text: string): string[] {
     else if (/\s/.test(c)) { if (started) out.push(cur); cur = ""; started = false; }
     else { cur += c; started = true; }
   }
-  if (quote) throw new Error("Virgolette non chiuse negli argomenti extra.");
+  if (quote) throw new Error(t`Unclosed quotes in the extra arguments.`);
   if (started) out.push(cur);
   return out;
 }

@@ -12,7 +12,7 @@ export function xdgAutostart(program: string, configDir: string): Autostart {
   const file = path.join(configDir, "autostart", "quarry.desktop");
   const write = async () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
-    await writeAtomic(file, `[Desktop Entry]\nType=Application\nName=Quarry\nComment=Modelli locali, un solo indirizzo\nExec=${quote(program)} --hidden\nIcon=quarry\nTerminal=false\nStartupNotify=false\nX-Quarry-Program=${program}\n`);
+    await writeAtomic(file, `[Desktop Entry]\nType=Application\nName=Quarry\nComment=Local models, one address\nExec=${quote(program)} --hidden\nIcon=quarry\nTerminal=false\nStartupNotify=false\nX-Quarry-Program=${program}\n`);
   };
   return {
     async get() {

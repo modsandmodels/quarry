@@ -7,6 +7,7 @@ import { opencodeDir, readJson, removeFromOpencode, syncOpencode, writeJson } fr
 import type { Backend, Model } from "./types.ts";
 import { contextOf, UserError } from "./types.ts";
 import { which, writeAtomic } from "./util.ts";
+import { t } from "./i18n.ts";
 
 export const AGENTS = ["opencode", "dsh", "pi"] as const;
 export type AgentId = (typeof AGENTS)[number];
@@ -54,7 +55,7 @@ function patchText(text: string, doc: Document, provider: object | null): string
 
 export function editDsh(text: string, provider: object | null, file = "cordis.patch.yml"): string {
   const doc: Document = parseDocument(text, { keepSourceTokens: true });
-  if (doc.errors.length || (doc.contents !== null && !isSeq(doc.contents))) throw new UserError(`${file} non è leggibile: Quarry non lo modifica.`, 409);
+  if (doc.errors.length || (doc.contents !== null && !isSeq(doc.contents))) throw new UserError(t`${file} cannot be read: Quarry leaves it alone.`, 409);
   const before = JSON.stringify(doc.toJS()), patched = patchText(text, doc, provider);
   if (doc.contents === null) { if (!provider) return text; doc.contents = doc.createNode([]) as any; }
   const list = doc.contents as any, at = list.items.findLastIndex((i: unknown) => isMap(i) && i.get("id") === "llm-pi-ai");
@@ -62,7 +63,7 @@ export function editDsh(text: string, provider: object | null, file = "cordis.pa
   else {
     const entry = list.items[at] as YAMLMap, providers = entry.getIn(["config", "providers"]);
     if (provider) {
-      for (const p of [["config"], ["config", "providers"]]) { const v = entry.getIn(p); if (v === undefined || v === null) entry.setIn(p, doc.createNode({})); else if (!isMap(v)) throw new UserError(`${file} ha una forma imprevista: Quarry non lo modifica.`, 409); }
+      for (const p of [["config"], ["config", "providers"]]) { const v = entry.getIn(p); if (v === undefined || v === null) entry.setIn(p, doc.createNode({})); else if (!isMap(v)) throw new UserError(t`${file} has an unexpected shape: Quarry leaves it alone.`, 409); }
       entry.setIn(["config", "providers", "quarry"], doc.createNode(provider));
     } else {
       if (!isMap(providers) || !providers.has("quarry")) return text;
@@ -128,7 +129,7 @@ export async function writeGuide(backends: Backend[], port: number): Promise<voi
   const next = guideText(backends, port);
   for (const f of await guideFiles()) {
     const { text, ours } = await mine(f);
-    if (!ours) throw new UserError(`${f} non è di Quarry: non lo sovrascrivo.`, 409);
+    if (!ours) throw new UserError(t`${f} was not written by Quarry: it is left alone.`, 409);
     if (text !== next) await writeAtomic(f, next);
   }
 }

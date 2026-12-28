@@ -1,3 +1,4 @@
+import "./italian.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { crc32, deflateSync, inflateSync } from "node:zlib";

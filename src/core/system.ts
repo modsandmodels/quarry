@@ -2,7 +2,8 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import { isWindows, run } from "./util.ts";
 
-export interface Gpu { name: string; usedMiB: number; totalMiB: number; utilization: number | null; temperature: number | null }
+/** `usedMiB` is null where the system says how much memory a card has, but not how much is in use. */
+export interface Gpu { name: string; usedMiB: number | null; totalMiB: number; utilization: number | null; temperature: number | null }
 export interface SystemInfo {
   ram: { usedMiB: number; totalMiB: number; availableMiB: number };
   /** Dedicated GPUs whose driver reports memory; empty when none can be read. */
@@ -46,13 +47,45 @@ async function amdgpu(): Promise<Gpu[]> {
   return out;
 }
 
+/** What the card may still take. With no figure for what is in use, all of it: better a load that fails than one refused for nothing. */
+export const freeMiB = (g: Gpu): number => Math.max(0, g.totalMiB - (g.usedMiB ?? 0));
+
+/** Intel's own cards say how much memory they have, and nothing about its use. Those inside a processor have none of their own. */
+async function intel(): Promise<Gpu[]> {
+  if (process.platform !== "linux") return [];
+  const out: Gpu[] = [], base = "/sys/class/drm";
+  for (const card of await fs.readdir(base).catch(() => [] as string[])) {
+    if (!/^card\d+$/.test(card) || (await fs.readFile(`${base}/${card}/device/vendor`, "utf8").catch(() => "")).trim() !== "0x8086") continue;
+    for (const f of ["device/tile0/physical_vram_size_bytes", "lmem_total_bytes"]) {
+      const total = Number((await fs.readFile(`${base}/${card}/${f}`, "utf8").catch(() => "")).trim());
+      if (total >= 1024 * MiB) { out.push({ name: `Intel ${card}`, usedMiB: null, totalMiB: total / MiB, utilization: null, temperature: null }); break; }
+    }
+  }
+  return out;
+}
+
+const WINDOWS_CARDS = `Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | Where-Object { $_.'HardwareInformation.qwMemorySize' } | ForEach-Object { "card|$($_.'HardwareInformation.qwMemorySize')|$($_.DriverDesc)" }; Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue | ForEach-Object { "use|$($_.DedicatedUsage)" }`;
+/** The answer to WINDOWS_CARDS. Its counters do not say which card they are about, so use is only known when a single one is in use. */
+export function windowsCards(text: string): Gpu[] {
+  const rows = text.split(/\r?\n/).map((l) => l.trim().split("|")), used = rows.filter((r) => r[0] === "use").map((r) => Number(r[1])).filter((n) => n > 0);
+  const cards = rows.filter((r) => r[0] === "card" && Number(r[1]) >= 3072 * MiB && !/nvidia/i.test(r[2] ?? "")); // NVIDIA's own tool tells more about those
+  return cards.map((r) => ({ name: r[2]!, totalMiB: Number(r[1]) / MiB, usedMiB: cards.length === 1 && used.length === 1 ? used[0]! / MiB : null, utilization: null, temperature: null }));
+}
+let windowsRead: { at: number; cards: Promise<Gpu[]> } | null = null;
+/** Starting PowerShell takes a second: one answer serves for a while. */
+function windows(): Promise<Gpu[]> {
+  if (!isWindows) return Promise.resolve([]);
+  if (!windowsRead || Date.now() - windowsRead.at > 15_000) windowsRead = { at: Date.now(), cards: run("powershell", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_CARDS], 10_000).then((t) => windowsCards(t ?? "")) };
+  return windowsRead.cards;
+}
+
 export async function readGpus(): Promise<Gpu[]> {
   const rows = await nvidia(["--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu"]);
   const gpus = rows.flatMap((r): Gpu[] => {
     const used = field(r[1]), total = field(r[2]);
     return used === null || !total ? [] : [{ name: r[0] ?? "GPU", usedMiB: used, totalMiB: total, utilization: field(r[3]), temperature: field(r[4]) }];
   });
-  return [...gpus, ...await amdgpu()];
+  return [...gpus, ...(await Promise.all([amdgpu(), intel(), windows()])).flat()];
 }
 
 /** The process and all its descendants. */

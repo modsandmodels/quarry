@@ -1,15 +1,34 @@
-# Backends
+# Engines
 
-| Backend | Models | Notes |
+The code calls them backends.
+
+| Engine | Models | Notes |
 | --- | --- | --- |
 | llama.cpp | `.gguf` | Reports speeds. It has no expert hit figure. |
 | Basalt | `.basalt` | NVIDIA Blackwell. Reports speeds and expert placement. |
 | Strata | `strata-*.json` | Install from source and run its setup, which writes one such file per model. |
 | stable-diffusion.cpp | added by hand | Optional, for images. |
+| audio.cpp | `.gguf` of its own kind | Optional, for speech: Drama 3 and Ming 3.0 TTS. |
 
-## Add one with a JSON file
+## Installing and updating
 
-Put a file in the `backends` folder of the Quarry settings (`~/.config/quarry/backends` or `%APPDATA%\Quarry\backends`), then press **Aggiorna**. The engine must offer an OpenAI-compatible HTTP server.
+In **Engines**, Quarry installs all of these but Strata from their GitHub releases. It picks the package for your system and graphics card, checks it against the SHA-256 that GitHub publishes, unpacks it in a folder of its own and starts it once. Only then does it replace the one in use. Older versions stay on the list, to go back to.
+
+An engine you installed yourself keeps working: choose its folder. Quarry never changes that folder.
+
+Files go in `~/.local/share/quarry/engines` (Linux) or `%LOCALAPPDATA%\Quarry\engines` (Windows).
+
+## Adding one from GitHub
+
+**Add from GitHub** takes the address of a repository.
+
+- **A copy of llama.cpp, Basalt, stable-diffusion.cpp or audio.cpp** works like the original, with the same options. When the name does not give it away, say which one it is.
+- **A copy that publishes no packages** is built on your computer: llama.cpp and stable-diffusion.cpp only. This needs git, cmake and a C++ compiler, plus the CUDA toolkit or the Vulkan tools to use the graphics card. Its news are the latest commits.
+- **A new engine** needs a `quarry.json` at the top of its repository, with the fields below. `id` and `repo` are Quarry's to decide, and `executable` only counts inside the installed package. Packages are recognised by name: say the system (`linux`, `win`, `macos`), the processor (`x64`, `arm64`) and what it runs on (`cuda-13.5`, `vulkan`, `cpu`), as in `my-engine-1.2-linux-x64-vulkan.tar.gz`.
+
+## Describing one in a JSON file
+
+Put a file in the `backends` folder of the Quarry settings (`~/.config/quarry/backends` or `%APPDATA%\Quarry\backends`), then press **Refresh** in **Models**. The engine must offer an OpenAI-compatible HTTP server.
 
 ```json
 {
@@ -30,14 +49,16 @@ Put a file in the `backends` folder of the Quarry settings (`~/.config/quarry/ba
 | --- | --- |
 | `executable` | Its name, without `.exe`. Looked up in the chosen folder, its `bin` and `build/bin`. Without a chosen folder, in `PATH`. |
 | `args` | `{model}`, `{id}`, `{port}` and any option key are filled in. `{port}` is required. No shell is involved. |
-| `options` | Shown in the model's options, under **Avanzate** unless `"basic": true`. Types: `number`, `text`, `select`, `switch`, `path`. |
+| `options` | Shown in the model's options, under **Advanced** unless `"basic": true`. Types: `number`, `text`, `select`, `switch`, `path`. |
 | `health` | A path that answers 200 once the model is ready. Without it, `/health` is read and `loaded: false` or `loading: true` mean not yet. |
 | `metrics` | `timings` for a llama.cpp style `timings` object in replies, `tiered` for the JSON `/metrics` of Basalt and Strata. Leave it out for none. |
 | `overflowsToDisk` | `true` if it can run a model larger than free memory. Otherwise Quarry refuses to load one. |
 | `env` | Extra environment variables. |
+| `repo` | `owner/name` on GitHub, to install and update it from its releases. |
+| `like` | `llama.cpp`, `basalt`, `stable-diffusion.cpp` or `audio.cpp`: works like that one. Only `id`, `name`, `description` and `repo` count then. |
 
 This file names a program that Quarry will run. Use only files you trust.
 
-## Add one in code
+## Adding one in code
 
 Implement `Backend` from [`src/core/types.ts`](../src/core/types.ts) in `src/core/backends/`, and add it to `index.ts`. `llamacpp.ts` is a short example. `launch` returns a command and its arguments, `health` says when it is ready, and `readMetrics` returns only what the engine measured. The interface, API and OpenCode need no change.

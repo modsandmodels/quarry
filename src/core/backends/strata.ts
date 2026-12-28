@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Backend } from "../types.ts";
 import { isWindows, splitArgs } from "../util.ts";
 import { EXTRA, exists, parallel, tieredHealth, tieredMetrics } from "./shared.ts";
+import { t } from "../i18n.ts";
 
 const PYTHON = isWindows ? "terminal/.venv/Scripts/python.exe" : "terminal/.venv/bin/python";
 const SERVER = "terminal/serve/server.py";
@@ -9,16 +10,16 @@ const SERVER = "terminal/serve/server.py";
 /** Strata's own setup writes one strata-<model>.json per model; that file is the model Quarry loads. */
 export const strata: Backend = {
   id: "strata", name: "Strata", kind: "text", locate: "folder", overflowsToDisk: true,
-  description: "Modelli MoE su GPU NVIDIA, AMD e Intel. I modelli si preparano con il setup di Strata.",
+  description: "MoE models on NVIDIA, AMD and Intel cards. Strata's own setup prepares the models.",
   homepage: "https://github.com/Niko1221/Strata",
   metrics: ["promptTps", "decodeTps", "expertHit", "expertPcie", "expertSsd", "draftAccepted"],
-  options: [parallel(0, "0 usa il valore nel file del modello. Ognuna ha il proprio contesto intero, che occupa altra VRAM. Strata può concederne meno: lo scrive nel log."), EXTRA],
+  options: [parallel(0, "0 uses the value in the model's file. Each has a whole context of its own, which takes more VRAM. Strata may allow fewer: it says so in the log."), EXTRA],
   single: /^strata-(ling32|nemochonk)/i,
   accepts: (p) => /^strata-.+\.json$/i.test(path.basename(p)),
   async detect(root) {
-    if (!root) return { installed: false, hint: "Installa Strata dal sorgente e indica la sua cartella." };
+    if (!root) return { installed: false, hint: t`Install Strata from source, then choose its folder.` };
     for (const f of [SERVER, PYTHON])
-      if (!(await exists(path.join(root, f)))) return { installed: false, hint: `Manca ${f} in ${root}. Esegui prima il setup di Strata.` };
+      if (!(await exists(path.join(root, f)))) return { installed: false, hint: t`${f} is missing in ${root}. Run Strata's setup first.` };
     return { installed: true, path: root };
   },
   launch: ({ binary: root, model, port, options }) => ({

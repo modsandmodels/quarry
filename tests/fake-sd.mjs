@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 const arg = (n) => process.argv[process.argv.indexOf(n) + 1], how = JSON.parse(readFileSync(arg("--diffusion-model"), "utf8")), jobs = new Map();
 const png = (w, h) => { const b = Buffer.alloc(58); Buffer.from("89504e470d0a1a0a", "hex").copy(b); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b.toString("base64"); };
 const at = (j) => {
-  const t = Date.now() - j.t, step = how.stepMs ?? 30, done = Math.floor(t / step);
+  const t = Date.now() - j.t, step = how.stepMs ?? 30;
+  j.done = Math.min(Math.floor(t / step), (j.done ?? -1) + 1); // one step at each look, so that a busy computer sees them all
+  const { done } = j;
   if (j.cancel) return { status: "cancelled", error: { message: "job cancelled by client" } };
   if (how.fail && done > 1) return { status: "failed", error: { message: "memoria finita" } };
   if (done < 1) return { status: "generating", progress: { stage: "preparing", completed: null, total: null } };

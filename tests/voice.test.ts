@@ -1,3 +1,4 @@
+import "./italian.ts";
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -55,13 +56,13 @@ test("voce: si riconosce da sola, i file audio che Quarry non sa usare restano f
 });
 
 test("voce: versioni con semi in fila, tempi delle parole, dettagli accanto, ascolto a pezzi", { skip }, async (t) => {
-  const s = await voices(t), r = await s.speak({ voice: "UK_George", seed: 5, speed: 1.1, takes: 2 });
+  const s = await voices(t), r = await s.speak({ voice: "narrator", seed: 5, speed: 1.1, takes: 2 });
   assert.equal(r.status, 200, r.text);
   assert.deepEqual([r.json.names.length, r.json.error, r.json.note], [2, null, null]);
-  // An included voice is recorded once, then followed like any other: asked for by name each time it skips sentences.
-  const [first, ...rest] = s.requests(), file = path.join(s.home, "voices", "included", "ming-UK_George.wav");
-  assert.deepEqual(first.options, { template_name: "ip", voice_id: "UK_George" });
-  assert.deepEqual(rest.map((x) => [x.seed, x.input, x.voice_ref, x.reference_text]), [5, 6].map((n) => [n, "one two three", file, first.input]));
+  // The voices that come with Quarry are recordings too, the same for every model.
+  const given = s.q.voices.included.find((v) => v.id === "narrator")!;
+  assert.deepEqual(s.requests().map((x) => [x.seed, x.input, x.voice_ref, x.reference_text]), [5, 6].map((n) => [n, "one two three", given.file, SAMPLE]));
+  assert.equal(readWav(Buffer.from(await (await fetch(`${s.base}/api/voices/narrator`)).arrayBuffer())).rate, 44100);
   assert.match(s.q.engine.logs.join("\n"), /models voice,words cache false/);
   const items = (await s.call("/api/sounds")).json.items;
   assert.deepEqual(items.map((i: any) => i.info.seed).sort(), [5, 6]);
@@ -101,8 +102,7 @@ test("indicazioni di recitazione: mai lette, il resto del testo non cambia", () 
 test("voce che recita: indicazioni solo a chi le capisce, stesso ritmo con ogni modello", { skip }, async (t) => {
   const s = await voices(t, {}, true, "fish_drama3"), text = "[nervous] one two [whispering] three", m = (await s.call("/api/state")).json.models[0];
   assert.deepEqual([m.speech.cues, m.speech.languages.includes("it")], [true, true]);
-  const none = await s.speak({ text });
-  assert.equal(none.status, 400); assert.match(none.text, /creane prima una/);
+  assert.deepEqual(m.speech.builtin.map((v: any) => v.name), ["Presentatrice di quiz", "Narratore", "Naturalista", "Narratrice"]);
   const v = (await s.call("/api/voices", { name: "Ospite", description: "A calm [dry] man.", seed: 3 })).json;
   assert.deepEqual([s.requests()[0].input, s.requests()[0].options], [`[A calm dry man.] ${SAMPLE}`, undefined]);
   for (const [speed, long] of [[1, 1], [1.25, 1], [2, 1 / 1.6]] as const) {
@@ -113,7 +113,7 @@ test("voce che recita: indicazioni solo a chi le capisce, stesso ritmo con ogni 
     assert.deepEqual(info.words.map((w: any) => w.word), ["one", "two", "three"]);
     assert.ok(Math.abs(info.words[2].end - long) < 0.02);
   }
-  assert.deepEqual(await fs.readdir(path.join(s.home, "voices", "included")), []); // nothing left behind
+  assert.deepEqual(await fs.readdir(path.join(s.home, "voices", "pace")), []); // nothing left behind
   const ming = await voices(t);
   await ming.speak({ text });
   assert.equal(ming.requests().at(-1).input, "one two three");
@@ -145,7 +145,7 @@ test("voce: una alla volta, annullare butta la versione in corso, OpenAI restitu
   await s.call("/api/speak/cancel", {});
   const r = (await first).json;
   assert.deepEqual([r.names.length, r.error, s.q.speaker.current, s.q.engine.state.inFlight], [1, null, null, 0]);
-  const o = await fetch(`${s.base}/v1/audio/speech`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "ming", input: "ciao", voice: "US_Emma" }) });
+  const o = await fetch(`${s.base}/v1/audio/speech`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "ming", input: "ciao", voice: "storyteller" }) });
   assert.equal(o.headers.get("content-type"), "audio/wav");
   assert.equal(readWav(Buffer.from(await o.arrayBuffer())).rate, 44100);
   assert.equal((await s.call("/v1/audio/speech", { input: "x", response_format: "mp3" })).status, 400);

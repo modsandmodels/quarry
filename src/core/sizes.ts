@@ -1,3 +1,4 @@
+import { t } from "./i18n.ts";
 /** Picture sizes: what each model is made for, and what the user wants to see. Shared with the window. */
 
 /** Sides are multiples of 32, which every engine takes as they are; the engine's own limit is 4096 a side. */
@@ -122,13 +123,13 @@ export function editSize(width: number, height: number, step: number, megapixels
 /** Why a size cannot be used, in words for the user; null when it can. */
 export function sizeProblem(size: unknown, step = 16): string | null {
   const m = typeof size === "string" ? /^([1-9]\d{1,3})x([1-9]\d{1,3})$/.exec(size) : null, both = m ? [Number(m[1]), Number(m[2])] : [];
-  if (!m || both.some((v) => v < 64 || v > MAX_SIDE)) return `Il formato deve avere lati tra 64 e ${MAX_SIDE}, multipli di ${step}.`;
+  if (!m || both.some((v) => v < 64 || v > MAX_SIDE)) return t`Both sides must be between 64 and ${MAX_SIDE}, in multiples of ${step}.`;
   if (both.every((v) => v % step === 0)) return null;
   const fit = both.map((v) => Math.min(MAX_SIDE, Math.max(Math.ceil(64 / step) * step, Math.round(v / step) * step)));
-  return `I lati devono essere multipli di ${step}. Il più vicino è ${fit.join(" × ")}.`;
+  return t`Both sides must be multiples of ${step}. The closest is ${fit.join(" × ")}.`;
 }
 
-const CLASSES = ["Meno di 1 MP", "Veloci, 1 MP", "Alta qualità, 2 MP", "Massima nitidezza, 4 MP", "Molto grandi, 8 MP", "Enormi, 16 MP"];
+const CLASSES = [t`Under 1 MP`, t`Fast, 1 MP`, t`High quality, 2 MP`, t`Sharpest, 4 MP`, t`Very large, 8 MP`, t`Huge, 16 MP`];
 const classOf = (s: string) => { const m = pixels(s) / MP; return CLASSES[m < 0.75 ? 0 : m < 1.5 ? 1 : m < 3 ? 2 : m < 6 ? 3 : m < 12 ? 4 : 5]!; };
 /** Sizes by area, smallest first. */
 export const grouped = (list: string[]): [group: string, sizes: string[]][] => CLASSES.map((c): [string, string[]] => [c, list.filter((s) => classOf(s) === c).sort(order)]).filter(([, l]) => l.length);

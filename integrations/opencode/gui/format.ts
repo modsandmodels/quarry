@@ -11,7 +11,7 @@ export type Status = {
   metrics: Record<string, any>
   system: {
     ram: { usedMiB: number; totalMiB: number }
-    gpus: { name: string; usedMiB: number; totalMiB: number }[]
+    gpus: { name: string; usedMiB: number | null; totalMiB: number }[]
     engine: { ramMiB: number | null; vramMiB: number | null } | null
   }
 }

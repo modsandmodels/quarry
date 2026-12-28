@@ -1,0 +1,6 @@
+name: Idea
+description: Something Quarry could do.
+body:
+  - type: textarea
+    attributes: { label: What you are trying to do, description: "The need first, then the solution if you have one in mind." }
+    validations: { required: true }

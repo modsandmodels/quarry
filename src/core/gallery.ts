@@ -3,6 +3,7 @@ import path from "node:path";
 import { UserError } from "./types.ts";
 import { isWav } from "./wav.ts";
 import { eachLimited, writeAtomic } from "./util.ts";
+import { t } from "./i18n.ts";
 
 export interface PictureInfo {
   /** What was asked: a description, or for an edit the change. For a picture brought in, its file name. */
@@ -24,15 +25,15 @@ export interface Source { file: string; name: string; original: string; width: n
 
 export const isPng = (b: Buffer): boolean => b.length >= 8 && b.readUInt32BE(0) === 0x89504e47;
 
-export const PICTURES: Sort = { ext: "png", valid: isPng, wrong: "Il motore non ha restituito un'immagine PNG.", missing: "Immagine non trovata.", none: "Indica le immagini da eliminare." };
-export const SOUNDS: Sort = { ext: "wav", valid: isWav, wrong: "Il motore non ha restituito un audio WAV.", missing: "Audio non trovato.", none: "Indica gli audio da eliminare." };
+export const PICTURES: Sort = { ext: "png", valid: isPng, wrong: t`The engine did not return a PNG image.`, missing: t`Image not found.`, none: t`Say which images to delete.` };
+export const SOUNDS: Sort = { ext: "wav", valid: isWav, wrong: t`The engine did not return a WAV recording.`, missing: t`Recording not found.`, none: t`Say which recordings to delete.` };
 
 /** A folder the user chose: it must be there already, so that an unplugged disk is not mistaken for an empty one. */
 export async function usableDir(dir: unknown): Promise<string> {
-  if (typeof dir !== "string" || !path.isAbsolute(dir)) throw new UserError("Indica il percorso completo della cartella.");
+  if (typeof dir !== "string" || !path.isAbsolute(dir)) throw new UserError(t`Give the full path of the folder.`);
   const p = path.resolve(dir);
-  if (!(await fs.stat(p).then((s) => s.isDirectory(), () => false))) throw new UserError(`Cartella non trovata: ${p}`);
-  if (!(await fs.access(p, fs.constants.W_OK).then(() => true, () => false))) throw new UserError(`Non posso scrivere in ${p}.`);
+  if (!(await fs.stat(p).then((s) => s.isDirectory(), () => false))) throw new UserError(t`Folder not found: ${p}`);
+  if (!(await fs.access(p, fs.constants.W_OK).then(() => true, () => false))) throw new UserError(t`Cannot write in ${p}.`);
   return p;
 }
 
@@ -69,7 +70,7 @@ export class Gallery<I extends { created_at: string; seed?: number } = PictureIn
     const file = await this.file(name), info = await details(file), head = Buffer.alloc(24), f = await fs.open(file);
     try { await f.read(head, 0, 24, 0); } finally { await f.close(); }
     const width = head.readUInt32BE(16), height = head.readUInt32BE(20);
-    if (!isPng(head) || !width || !height) throw new UserError("L'immagine è danneggiata.");
+    if (!isPng(head) || !width || !height) throw new UserError(t`The image is damaged.`);
     return { file, name: path.basename(file), original: typeof info?.original === "string" ? info.original : path.basename(file), width, height };
   }
 

@@ -102,7 +102,7 @@ export class Mcp {
     const out: Record<string, unknown> = {
       you: who.self ? `You are ${e.model}, the model loaded in Quarry${who.seen ? " (Quarry saw it make this call)" : ""}. Calling any other model unloads you.` : "You are not the model loaded in Quarry.",
       loaded: e.status === "ready" ? { model: e.model, open_requests: e.inFlight, waiting: e.waiting, idle_seconds: e.inFlight ? 0 : Math.round((Date.now() - q.engine.lastUsed) / 1000) } : null, engine: e.status,
-      free: { ram_gib: gib(s.ram.availableMiB), vram_gib: s.gpus.map((g) => gib(g.totalMiB - g.usedMiB)) },
+      free: { ram_gib: gib(s.ram.availableMiB), vram_gib: s.gpus.map((g) => (g.usedMiB === null ? null : gib(g.totalMiB - g.usedMiB))) },
       models: q.usable().map((m) => ({
         id: m.id, name: m.name, kind: m.kind, size_gib: gib(m.sizeBytes / 2 ** 20),
         ...(m.kind === "text" ? { context: contextOf(m), images: m.vision === true } : {}), ...(m.sizes ? { sizes: m.sizes.shown, prompt_in_english: m.sizes.framed === true } : {}),

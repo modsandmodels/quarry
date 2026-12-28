@@ -73,6 +73,17 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `POST /api/hub/downloads` | `{"repo", "rev", "name", "projector", "dir"}` |
 | `POST /api/hub/downloads/ID` | `{"action"}`: `pause`, `resume` or `cancel`. |
 
+## Engines
+
+| Request | Body |
+| --- | --- |
+| `GET /api/engines/ID` | Its versions with a package for this computer, newest first, with release notes; `best` is the one to take, `source` what building would need. |
+| `POST /api/engines/ID` | `{"tag", "package"}` or `{"source": true}`; `{}` takes the best. Installs or updates it, and answers at once: `job` in the state follows it, and `installedLast` says how it ended. |
+| `POST /api/engines/cancel` | Stops that. What was installed before is untouched. |
+| `POST /api/engines` | `{"repo", "like"}`. Adds an engine by its GitHub address and answers with its `id`. See [engines](backends.md#adding-one-from-github). |
+| `POST /api/engines/check` | Looks for new versions. They appear as `update` beside each engine in the state. |
+| `DELETE /api/engines/ID` | Removes what Quarry installed. A folder of yours is never touched. |
+
 ## Voices
 
 | Request | Body |
@@ -85,7 +96,7 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `POST /api/voices` | `{"name", "description", "seed"}`. Keeps that voice. |
 | `GET /api/voices/ID`, `DELETE /api/voices/ID` | Hear a saved voice, or remove it. |
 
-The state lists saved voices in `voices`; a voice model has `speech` with its `languages`, its `builtin` voices and `cues`. When `cues` is true the text can say how to act, in square brackets and in English: `[nervous] Who is there? [whispering] Nobody.` Directions are never read aloud, and models without `cues` do not see them. `speaking` is the job under way and `spoken` the last result.
+The state lists saved voices in `voices`; a voice model has `speech` with its `languages`, the voices that come with Quarry in `builtin`, and `cues`. When `cues` is true the text can say how to act, in square brackets and in English: `[nervous] Who is there? [whispering] Nobody.` Directions are never read aloud, and models without `cues` do not see them. `speaking` is the job under way and `spoken` the last result.
 
 ## Tools for other models
 

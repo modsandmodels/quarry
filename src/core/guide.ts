@@ -23,7 +23,7 @@ Quarry runs one engine at a time and serves it at \`${api}/v1\` (OpenAI compatib
 - Changes to a model's options apply the next time it is loaded. Reload only if the user wants it now.
 - Loading another model unloads the current one. If \`engine.inFlight\` is above 0 somebody is waiting for a reply: ask before unloading.
 - Models are tens of gigabytes. Tell the user the size and get a yes before downloading. Never delete model files unless they ask.
-- Never ask for a Hugging Face token in the chat. The user enters it in Quarry, under Impostazioni.
+- Never ask for a Hugging Face token in the chat. The user enters it in Quarry, under Settings (Impostazioni).
 - Every request with a body needs \`Content-Type: application/json\`. Errors come as \`{"error":{"message"}}\`, already written for the user.
 - Afterwards check the result with \`GET /api/state\` and report what you saw.
 
@@ -103,7 +103,7 @@ curl -s ${api}/api/voices/VOICE -o voice.wav   # how it sounds
 curl -s -X DELETE ${api}/api/voices/VOICE -H 'Content-Type: application/json' -d '{}'
 \`\`\`
 
-Only \`text\` is required. Voices are those in \`voices\` of the state plus \`speech.builtin\` of the model; \`speech.languages\` lists what it speaks (\`"language":"en"\`). The same voice, text, seed and speed give the same recording; further takes use the seeds that follow. Write numbers and abbreviations out in words. When \`speech.cues\` is true, square brackets in the text say how to act, in English, where the delivery changes: \`[nervous] Who is there? [whispering] Nobody.\` They are never read aloud; other models ignore them. Speed 1 is the pace of the voice's own recording. Beside each WAV, \`file.wav.json\` holds its settings and, when the aligner is installed, \`words\` with start and end in seconds, for subtitles. Check \`error\` and \`note\` in the answer. A new voice comes from a description, in English; never describe a real person. \`POST ${api}/v1/audio/speech\` (\`input\`, \`voice\`, \`speed\`) returns a WAV without keeping it.
+Only \`text\` is required. Voices are those in \`voices\` of the state plus the four that come with Quarry, in \`speech.builtin\`; \`speech.languages\` lists what it speaks (\`"language":"en"\`). The same voice, text, seed and speed give the same recording; further takes use the seeds that follow. Write numbers and abbreviations out in words. When \`speech.cues\` is true, square brackets in the text say how to act, in English, where the delivery changes: \`[nervous] Who is there? [whispering] Nobody.\` They are never read aloud; other models ignore them. Speed 1 is the pace of the voice's own recording. Beside each WAV, \`file.wav.json\` holds its settings and, when the aligner is installed, \`words\` with start and end in seconds, for subtitles. Check \`error\` and \`note\` in the answer. A new voice comes from a description, in English; never describe a real person. \`POST ${api}/v1/audio/speech\` (\`input\`, \`voice\`, \`speed\`) returns a WAV without keeping it.
 
 ## Tools for other models (MCP)
 
@@ -123,12 +123,26 @@ Only \`text\` is required. Voices are those in \`voices\` of the state plus \`sp
 | \`agents\` | \`{"opencode":{"on":true,"except":["ID"]}}\`. Which models OpenCode, \`dsh\` and \`pi\` see: all, minus those in \`except\`. Quarry writes only its own provider in their configuration. |
 | \`pictures\` | \`{"dir":"/full/path"}\`: where new pictures go. \`null\` is the usual folder. |
 | \`sounds\` | The same for recordings. |
+| \`language\` | \`"auto"\`, \`"en"\` or \`"it"\`: of the window and of error messages. |
+| \`updates\` | Look for new versions once a day. |
 | \`mcp\` | Offer the models as tools at \`/mcp\`. |
 | \`agentGuide\` | Keeps this guide installed. The window does not show it. |
 
-## Backends and their options
+## Engines
 
-A backend Quarry does not know can be added with a JSON file in the \`backends\` folder beside \`config.json\`; refresh afterwards. Problems show up in \`notices\`.
+An engine is a program that runs with the user's permissions: install, update or add one only when the user asked for it.
 
-${backends.map((b) => `### ${b.name} (\`${b.id}\`, ${{ image: "images", speech: "voices", text: "text" }[b.kind]})\n\n${b.homepage ? `Install from ${b.homepage}, then set its ${b.locate} in \`backends\`.\n\n` : ""}${b.options.length ? `| Option | Values | Default | Meaning |\n|---|---|---|---|\n${b.options.map((o) => `| \`${o.key}\` | ${cell(values(o))} | ${o.default === "" ? "empty" : `\`${cell(o.default)}\``} | ${cell(o.label)}${o.help ? `. ${cell(o.help)}` : ""} |`).join("\n")}\n` : "No options.\n"}`).join("\n")}`;
+\`\`\`sh
+curl -s ${api}/api/engines/llama.cpp   # versions and packages for this computer, with release notes; "best" is the one to take
+curl -s -X POST ${api}/api/engines/llama.cpp -H 'Content-Type: application/json' -d '{}'   # installs or updates it; answers at once
+curl -s -X POST ${api}/api/engines -H 'Content-Type: application/json' -d '{"repo":"https://github.com/owner/name"}'   # -> {"id"}; "like":"llama.cpp" if it cannot tell
+curl -s -X POST ${api}/api/engines/check -H 'Content-Type: application/json' -d '{}'   # fills "update" of each backend in the state
+curl -s -X DELETE ${api}/api/engines/ID -H 'Content-Type: application/json' -d '{}'
+\`\`\`
+
+\`{"tag","package"}\` picks a version, \`{"source":true}\` builds from the sources. Follow \`job\` in the state until it is null, then read \`installedLast.error\`. The model in use keeps running on the old copy until it is loaded again.
+
+An engine can also be described with a JSON file in the \`backends\` folder beside \`config.json\`; refresh afterwards. Problems show up in \`notices\`.
+
+${backends.map((b) => `### ${b.name} (\`${b.id}\`, ${{ image: "images", speech: "voices", text: "text" }[b.kind]})\n\n${b.repo ? "" : b.homepage ? `Install from ${b.homepage}, then set its ${b.locate} in \`backends\`.\n\n` : ""}${b.options.length ? `| Option | Values | Default | Meaning |\n|---|---|---|---|\n${b.options.map((o) => `| \`${o.key}\` | ${cell(values(o))} | ${o.default === "" ? "empty" : `\`${cell(o.default)}\``} | ${cell(o.label)}${o.help ? `. ${cell(o.help)}` : ""} |`).join("\n")}\n` : "No options.\n"}`).join("\n")}`;
 }

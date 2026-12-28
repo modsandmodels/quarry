@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Model } from "./types.ts";
 import { contextOf, UserError } from "./types.ts";
 import { writeAtomic } from "./util.ts";
+import { t } from "./i18n.ts";
 
 const PROVIDER = "quarry";
 export const opencodeDir = () => process.env.QUARRY_OPENCODE_DIR ?? path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"), "opencode");
@@ -23,10 +24,10 @@ export async function readJson(file: string, empty: object): Promise<{ text: str
   const text = await fs.readFile(file, "utf8").catch((e) => { if (e.code === "ENOENT") return ""; throw e; });
   let conf: any;
   try { conf = text.trim() ? JSON.parse(text) : empty; }
-  catch { throw new UserError(`${file} contiene commenti o errori: Quarry non lo modifica.`, 409); }
-  if (losesDigits(text)) throw new UserError(`${file} contiene numeri troppo lunghi per essere riscritti uguali: Quarry non lo modifica.`, 409);
-  if (!conf || typeof conf !== "object" || Array.isArray(conf)) throw new UserError(`${file} non è un oggetto JSON.`, 409);
-  if (conf.providers !== undefined && (typeof conf.providers !== "object" || !conf.providers || Array.isArray(conf.providers))) throw new UserError(`"providers" in ${file} non è valido.`, 409);
+  catch { throw new UserError(t`${file} contains comments or errors: Quarry leaves it alone.`, 409); }
+  if (losesDigits(text)) throw new UserError(t`${file} contains numbers too long to be written back unchanged: Quarry leaves it alone.`, 409);
+  if (!conf || typeof conf !== "object" || Array.isArray(conf)) throw new UserError(t`${file} is not a JSON object.`, 409);
+  if (conf.providers !== undefined && (typeof conf.providers !== "object" || !conf.providers || Array.isArray(conf.providers))) throw new UserError(t`"providers" in ${file} is not valid.`, 409);
   return { text, conf };
 }
 
@@ -41,7 +42,7 @@ export async function writeJson(file: string, text: string, conf: object, next: 
 async function read(): Promise<{ file: string; text: string; conf: any }> {
   const dir = opencodeDir();
   if (await fs.access(path.join(dir, "opencode.jsonc")).then(() => true, () => false))
-    throw new UserError("OpenCode usa opencode.jsonc: Quarry non lo modifica per non perdere i commenti. Aggiungi il provider a mano (vedi docs/opencode.md).", 409);
+    throw new UserError(t`OpenCode uses opencode.jsonc: Quarry leaves it alone, so as not to lose the comments. Add the provider by hand (see docs/opencode.md).`, 409);
   const file = path.join(dir, "opencode.json");
   return { file, ...(await readJson(file, { $schema: "https://opencode.ai/config.json" })) };
 }

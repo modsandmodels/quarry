@@ -47,7 +47,7 @@ export default plugin.defineWindow((ctx) => {
     const s = status
     if (!s) return ui.col({ gap: 4, pad: 12 }, [ui.text(t("offline"), { weight: "semibold" }), ui.text(t("offlineHint"), { size: 12, color: "text-weak", wrap: true })])
     const meters = [
-      ...s.system.gpus.map((g, i) => meter(s.system.gpus.length > 1 ? `${t("vram")} ${i + 1}` : t("vram"), g.usedMiB, g.totalMiB)),
+      ...s.system.gpus.flatMap((g, i) => (g.usedMiB === null ? [] : [meter(s.system.gpus.length > 1 ? `${t("vram")} ${i + 1}` : t("vram"), g.usedMiB, g.totalMiB)])),
       meter(t("ram"), s.system.ram.usedMiB, s.system.ram.totalMiB),
     ]
     if (s.status === "idle" || !s.model)

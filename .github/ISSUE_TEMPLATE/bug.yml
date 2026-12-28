@@ -1,0 +1,16 @@
+name: Something does not work
+description: A model that does not load, a wrong number, a page that breaks.
+body:
+  - type: textarea
+    attributes: { label: What happened, description: "What you did, what you expected, what you got instead." }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Quarry version, description: At the bottom of Settings. }
+    validations: { required: true }
+  - type: input
+    attributes: { label: System and graphics card, placeholder: "Windows 11, RTX 5070 Ti" }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Engine and model, placeholder: "llama.cpp b13748, Qwen3-8B Q4_K_M" }
+  - type: textarea
+    attributes: { label: Log, description: "From Activity. Remove anything private, such as folder names.", render: text }

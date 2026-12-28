@@ -1,3 +1,4 @@
+import "./italian.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { edited, framed } from "../src/core/prompt.ts";
