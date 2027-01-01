@@ -55,6 +55,8 @@ curl -s '${api}/api/hub/search?format=basalt&q=qwen4'        # format: basalt or
 curl -s '${api}/api/hub/repo?id=OWNER/NAME'                  # choices with sizes, rev, projectors
 curl -s -X POST ${api}/api/hub/downloads -H 'Content-Type: application/json' -d '{"repo":"OWNER/NAME","rev":"REV","name":"CHOICE NAME"}'
 curl -s -X POST ${api}/api/hub/downloads/ID -H 'Content-Type: application/json' -d '{"action":"pause"}'   # pause, resume, cancel
+curl -s '${api}/api/hub/newer?id=OWNER/NAME&rev=REV'          # .basalt versions the installed Basalt is probably too old for
+curl -s -X POST ${api}/api/hub/sets -H 'Content-Type: application/json' -d '{"id":"z-image-turbo"}'   # a whole image or voice model, set up: ids in state .sets
 \`\`\`
 
 Pick a format whose backend is installed (\`backends[].detection.installed\`). Optional fields: \`"projector"\` (a path from \`projectors\`, for images) and \`"dir"\` (one of \`settings.modelDirs\`). Progress is in \`downloads\` of the state. Files are checked against their SHA-256 and the model then appears by itself. A size above free RAM plus VRAM cannot run on llama.cpp; Basalt can read the rest from disk, slowly.

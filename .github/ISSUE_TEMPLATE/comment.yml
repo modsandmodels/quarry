@@ -1,0 +1,8 @@
+name: Comment
+description: How it went on your computer, good or bad, or anything else. In English or Italian.
+body:
+  - type: textarea
+    attributes: { label: What you want to say }
+    validations: { required: true }
+  - type: input
+    attributes: { label: System and graphics card, placeholder: "Windows 11, RX 9070 XT. Only if it matters" }

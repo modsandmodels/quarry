@@ -14,9 +14,21 @@ The code calls them backends.
 
 In **Engines**, Quarry installs all of these but Strata from their GitHub releases. It picks the package for your system and graphics card, checks it against the SHA-256 that GitHub publishes, unpacks it in a folder of its own and starts it once. Only then does it replace the one in use. Older versions stay on the list, to go back to.
 
-An engine you installed yourself keeps working: choose its folder. Quarry never changes that folder.
+Basalt needs two things its packages leave out, and Quarry adds them: its Python environment, made by [uv](https://docs.astral.sh/uv/), and NVIDIA's cuBLAS. Each is downloaded from who publishes it, only when your computer does not have it, and kept for the next versions.
+
+An engine you installed yourself keeps working: choose its folder. Quarry never changes that folder. For Basalt it says when a newer version is out.
 
 Files go in `~/.local/share/quarry/engines` (Linux) or `%LOCALAPPDATA%\Quarry\engines` (Windows).
+
+## Files an engine cannot read yet
+
+New kinds of quantization often come out before the engine that reads them. Quarry compares the parts of a `.basalt` with those the installed Basalt knows, and says so beside the version, before you download it. It is a warning, not a block: a copy changed to read them is recognised by itself.
+
+In the same way the **KV** menu shows every format. Those that the makers of Basalt do not list for a model say *Not officially supported!*, and can still be chosen.
+
+## Processor cores
+
+On processors with fast (P) and efficient (E) cores, **Settings** lets you choose which ones the engines use. Basalt gets `--pool-affinity`, llama.cpp `--threads` and `--cpu-mask`, stable-diffusion.cpp `--threads`. audio.cpp has no such option. The setting does not appear where all cores are alike. AMD processors with compact cores are not told apart yet.
 
 ## Adding one from GitHub
 

@@ -16,25 +16,25 @@ Quarry serves one OpenAI-compatible address. The first message to a model loads 
 
 ### Any engine, kept up to date
 
-[llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [audio.cpp](https://github.com/0xShug0/audio.cpp) install in a click, with the package that suits your graphics card. [Strata](https://github.com/Niko1221/Strata) works too, after its own setup. Paste a GitHub address to add a fork, or [a new engine](docs/backends.md#adding-one-from-github). Read what changed before each update, and go back if you need to.
+[llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and [audio.cpp](https://github.com/0xShug0/audio.cpp) install in a click, with the package that suits your graphics card and everything else they need. [Strata](https://github.com/Niko1221/Strata) works too, after its own setup. Paste a GitHub address to add a fork, or [a new engine](docs/backends.md#adding-one-from-github). Read what changed before each update, and go back if you need to.
 
 ![The Engines page: llama.cpp is installed, the others are one click away](docs/images/engines.jpg)
 
 ### Models from Hugging Face
 
-Search, see which versions fit in your memory, pause and resume. Every file is checked against its SHA-256, and licences with conditions are pointed out.
+Search, see which versions fit in your memory, pause and resume. Every file is checked against its SHA-256, licences with conditions are pointed out, and so are files that your engine is too old to read.
 
 ![The Get models page: a search, and the versions of one model with what fits in VRAM](docs/images/get-models.jpg)
 
 ### Images
 
-Progress with a time estimate, and a gallery where pictures can be edited, every version kept.
+Download a ready-made model with all its files, or add your own. Progress with a time estimate, and a gallery where pictures can be edited, every version kept.
 
 ![The Images page: the prompt, the time it will take, and a gallery of three pictures](docs/images/images.jpg)
 
 ### Voices
 
-Texts read aloud, with voices made from a description that stay the same from one recording to the next. Models that can act follow directions such as `[whispering]`. Four voices are included.
+Texts read aloud, with a small model or a big one that Quarry sets up for you, and voices made from a description that stay the same from one recording to the next. Models that can act follow directions such as `[whispering]`. Four voices are included.
 
 ![The Voice page: text, voice, language and speed, with the recordings below](docs/images/voice.jpg)
 
@@ -79,7 +79,14 @@ Quarry started as a tool for one person's computer, to switch between large loca
 - **Used for real:** on one Linux computer with an NVIDIA card, with Basalt, stable-diffusion.cpp and audio.cpp.
 - **Not tried by hand yet:** AMD and Intel cards; Windows, where only the tests have run; building a real fork from its sources. macOS has no package.
 
-If something does not work on your computer, [say so](https://github.com/modsandmodels/quarry/issues): that is how the rest got fixed.
+## Tell us
+
+**Comments and ideas are welcome, in English or Italian.** You do not need to write code.
+
+- Something does not work, or works badly: [report it](https://github.com/modsandmodels/quarry/issues/new?template=bug.yml).
+- You would change or add something: [suggest it](https://github.com/modsandmodels/quarry/issues/new?template=idea.yml).
+- You use it on Windows, or with an AMD or Intel card: [tell us how it went](https://github.com/modsandmodels/quarry/issues/new?template=comment.yml), even if all went well.
+- You have already changed it: open a pull request. [CONTRIBUTING.md](CONTRIBUTING.md) says how.
 
 ## Develop
 

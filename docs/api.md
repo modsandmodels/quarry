@@ -54,7 +54,7 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `POST /api/models` | `{"path", "backend"}` |
 | `PATCH /api/models/ID` | `{"name", "backend", "options", "hidden", "sizes", "size"}`. `size` is the size last picked for an image model, given back as `sizes.last`. `sizes` is for image models: `{"added", "hidden"}`, the changes to the sizes the model is made for, or `null` to drop them. The state gives each image model `sizes` with `known`, `source`, `step`, `native`, `added`, `hidden` and `shown`, plus `cfg` (the only one the model works with, or `null`) `edit` (the megapixels an edit needs, or `null` when the model cannot edit) and `framed` (it wants English; a short description is put in a longer sentence for it). |
 | `DELETE /api/models/ID` | Removes it from the list. The file stays. |
-| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "agents", "agentGuide", "autostart", "port", "pictures", "sounds", "mcp", "language", "updates"}`. `language` is `"auto"`, `"en"` or `"it"`. `updates` looks for new versions once a day. `pictures` is `{"dir"}`, the folder for new pictures, or `null` for the usual one; `sounds` is the same for recordings. `mcp` turns `/mcp` on or off. `agents` is `{"opencode": {"on", "except"}, "dsh": …, "pi": …}`, where `except` lists the models an agent does not see. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
+| `PATCH /api/settings` | `{"modelDirs", "backends", "idleMinutes", "agents", "agentGuide", "autostart", "port", "pictures", "sounds", "mcp", "language", "updates", "cores"}`. `cores` is `"auto"`, `"performance"` or `"all"`: which processor cores the engines use, where there are two kinds. `language` is `"auto"`, `"en"` or `"it"`. `updates` looks for new versions once a day. `pictures` is `{"dir"}`, the folder for new pictures, or `null` for the usual one; `sounds` is the same for recordings. `mcp` turns `/mcp` on or off. `agents` is `{"opencode": {"on", "except"}, "dsh": …, "pi": …}`, where `except` lists the models an agent does not see. `autostart` is `null` in the state where it is not available, such as the command line. A new port applies after a restart. |
 
 ## Pictures and downloads
 
@@ -70,6 +70,8 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `GET /api/hub/search?format=&q=&sort=&cursor=` | Models on Hugging Face, `gguf` or `basalt`. `sort` is `downloads`, `trendingScore`, `likes` or `lastModified`. |
 | `GET /api/hub/readme?id=&rev=` | The repository's own description, as untrusted Markdown. |
 | `GET /api/hub/repo?id=` | What a repository offers, with sizes. |
+| `GET /api/hub/newer?id=&rev=` | The `.basalt` versions with parts that the installed Basalt does not know, and which parts. |
+| `POST /api/hub/sets` | `{"id", "dir"}`: a ready-made image or voice model, every file included. The state lists them under `sets`. |
 | `POST /api/hub/downloads` | `{"repo", "rev", "name", "projector", "dir"}` |
 | `POST /api/hub/downloads/ID` | `{"action"}`: `pause`, `resume` or `cancel`. |
 
