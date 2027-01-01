@@ -4,7 +4,7 @@ Run and switch local AI models from one small desktop app, with any engine, on L
 
 > **Written with AI, shaped by daily use.** The code is written by AI. What it does, and what gets fixed, comes from using it every day. [How it was made](#how-it-was-made) says what that means for you.
 >
-> **Really tested on Linux only.** On Windows the automatic tests pass, but nobody has used it there yet.
+> **Used every day on Linux only.** On Windows, automatic trials install the engines and make a text, a picture and a recording for real, on a computer without a graphics card. If you use it there, [tell us how it goes](#tell-us).
 
 ![The Models page: three models, each with its engine, size and context](docs/images/models.jpg)
 
@@ -75,9 +75,9 @@ Closing the window leaves Quarry in the tray, so other programs keep working. Qu
 Quarry started as a tool for one person's computer, to switch between large local models without editing scripts, and is used there every day. It is young: the first version is from December 2026.
 
 - **The code is written by AI**, almost all of it by Claude. A person decides what it should do, uses it, and sends back what does not work. Do not assume that somebody has read every line.
-- **Checks.** Over a hundred automatic tests run on Linux and on Windows, with stand-ins for the engines. Other AI models reviewed the code, and what they found was verified before fixing it. The [changelog](CHANGELOG.md) tells what was wrong.
+- **Checks.** Over a hundred automatic tests run on Linux and on Windows, with stand-ins for the engines. Before a release, [real engines and models](.github/workflows/real.yml) are tried on clean computers of both kinds. Other AI models reviewed the code, and what they found was verified before fixing it. The [changelog](CHANGELOG.md) tells what was wrong.
 - **Used for real:** on one Linux computer with an NVIDIA card, with Basalt, stable-diffusion.cpp and audio.cpp.
-- **Not tried by hand yet:** AMD and Intel cards; Windows, where only the tests have run; building a real fork from its sources. macOS has no package.
+- **Not tried by hand yet:** AMD and Intel cards; Windows, graphics cards there included; processors with P and E cores; building a real fork from its sources. macOS has no package.
 
 ## Tell us
 
