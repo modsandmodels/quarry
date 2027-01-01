@@ -81,12 +81,12 @@ test("Basalt: una parte che il motore non conosce si nota, anche a cavallo di du
   const s = await studio(t, {}), bin = path.join(s.home, "basalt", "bin"), edge = 4 << 20;
   const big = Buffer.alloc(edge * 2 + 50); big.write("\0dense\0", 10); big.write("\0stq.layout\0", edge - 4); big.write("\0xdense_stq\0", 100);
   await fs.mkdir(path.join(s.home, "basalt", "serve"), { recursive: true }); await fs.mkdir(bin);
-  await fs.writeFile(path.join(s.home, "basalt", "serve", "a.py"), 'X = "meta"\n');
+  await fs.writeFile(path.join(s.home, "basalt", "serve", "a.py"), 'X = "meta", "dense"\n');
   await fs.writeFile(path.join(bin, "prova"), big);
   assert.deepEqual(await unknownParts(path.join(bin, "prova"), ["dense", "stq.layout", "dense_stq", "meta", "mtp/dense"]), ["dense_stq"]);
   assert.deepEqual(await unknownParts(path.join(bin, "manca"), ["dense"]), []);
   // The whole way: a note in the list, and in the reason when the load fails.
-  await putStandIn(bin, "basalt", 'if (process.argv[2] === "--version") console.log("basalt 0.10.0"); else { console.error("basalt: error: format not known"); process.exit(1); } // dense meta');
+  await putStandIn(bin, "basalt", 'if (process.argv[2] === "--version") console.log("basalt 0.10.0"); else { console.error("basalt: error: format not known"); process.exit(1); }');
   await s.call("/api/settings", { backends: { basalt: path.join(s.home, "basalt") } }, "PATCH");
   const file = path.join(s.dir, "nuovo.basalt"); await fs.writeFile(file, pack(["dense", "dense_stq", "meta"]));
   const { id } = (await s.call("/api/models", { path: file })).json, m = s.q.models.find((x) => x.id === id)!;

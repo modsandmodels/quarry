@@ -102,13 +102,12 @@ export class Downloads {
     i.status = "downloading";
     this.samples = [];
     const tick = setInterval(() => { this.samples.push({ at: Date.now(), bytes: this.done.get(i.id) ?? 0 }); if (this.samples.length > 15) this.samples.shift(); this.changed(); }, 1000);
-    const work = this.run(i, abort.signal).then(() => { i.status = "done"; }, (e) => {
+    const work = this.run(i, abort.signal).then(async () => { await this.finished(i); i.status = "done"; }).catch((e) => {
       if (this.closed) i.status = "queued"; else if (!abort.signal.aborted) { i.status = "error"; i.error = (e as NodeJS.ErrnoException).code === "ENOSPC" ? t`The disk is full. Free some space and resume.` : (e as Error).message; }
     }).then(async () => {
       clearInterval(tick);
       this.active = null;
       await this.save().catch(() => {});
-      if (i.status === "done") await this.finished(i).catch((e) => { i.status = "error"; i.error = (e as Error).message; });
       this.pump();
     });
     this.active = { id: i.id, abort, work };

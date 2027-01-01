@@ -97,7 +97,7 @@ export class Quarry {
     this.studio = new Studio(this, home);
     this.voices = new Voices(path.join(home, "voices"));
     this.hub = new Hub(home);
-    this.downloads = new Downloads(home, this.hub, () => this.changed(), async (d) => { if (d.set) await this.addSet(d.set, d.dir); await this.refresh(); });
+    this.downloads = new Downloads(home, this.hub, () => this.changed(), async (d) => { if (d.set) await this.addSet(d.set, d.dir); await this.refresh().catch(() => {}); });
     this.engines = new Engines(this);
     this.news = new Newspaper(this.engines.github);
     this.loadsFile = path.join(home, "loads.json");

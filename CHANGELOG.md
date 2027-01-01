@@ -2,6 +2,28 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.13.0 - 2027-01-01
+
+**Images and voice, on Windows as on Linux**
+
+- **Images** and **Voice** are always in the sidebar. They used to appear only once a model had been added by hand, and nothing said how.
+- Each walks you through its engine and a ready-made model: Z-Image Turbo for images, Ming 3.0 TTS or Drama 3 for voice. Quarry downloads every file, from several repositories if needed, and sets it up.
+
+**Basalt files that did not work**
+
+- A Basalt installed by Quarry was missing its Python environment and, on most computers, NVIDIA's cuBLAS: no model could start. Quarry now adds both. A copy installed before asks to be installed again.
+- Some files are made for a Basalt newer than the one installed, or than any release. Quarry compares what is inside with what your Basalt knows, and says so beside the version before you download it, in the list of models, and when a load fails.
+- For a Basalt in a folder of yours, Quarry says when a newer one is out. It does not touch it.
+
+**New choices**
+
+- **Processor cores**, in Settings, where there are fast (P) and efficient (E) ones: let the engine decide, P only, or both.
+- The **KV** menu shows every format Basalt has. Those not meant for a model say *Not officially supported!* and can be chosen anyway, for forks and changed versions.
+
+**Tell us**
+
+- Comments, problems and ideas are welcome, in English or Italian: the README says where.
+
 ## 1.12.2 - 2026-12-28
 
 - The project lives at `modsandmodels/quarry`: the app looks for new versions there.

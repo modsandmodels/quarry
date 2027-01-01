@@ -357,11 +357,14 @@ export class Engines {
     this.set({ phase: "check" });
     const why = await new Promise<string | null>((resolve) => {
       let said = "", slow = false;
-      const p = spawn(program, ["--version"], { cwd: path.dirname(program), stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal, killSignal: "SIGKILL" }), late = setTimeout(() => { slow = true; p.kill("SIGKILL"); }, this.patienceMs);
+      const p = spawn(program, ["--version"], { cwd: path.dirname(program), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      // On Windows what it started would outlive it, and keep its folder in use.
+      const end = () => { if (isWindows && p.pid) void run("taskkill", ["/PID", String(p.pid), "/T", "/F"]); else p.kill("SIGKILL"); }, late = setTimeout(() => { slow = true; end(); }, this.patienceMs);
+      if (signal.aborted) end(); else signal.addEventListener("abort", end, { once: true });
       for (const s of [p.stdout, p.stderr]) s.on("data", (d) => { if (said.length < 4000) said += d; });
       p.once("error", (e) => { clearTimeout(late); resolve(e.message); });
       p.once("close", (code, by) => {
-        clearTimeout(late);
+        clearTimeout(late); signal.removeEventListener("abort", end);
         // Any answer will do, even "unknown option": what matters is that the system could start it.
         const missing = /error while loading shared libraries:.*|.*version `[\w.]+' not found.*|Library not loaded:.*/.exec(said)?.[0];
         resolve(slow ? t`it did not answer in time` : missing ?? (code === 127 || code === 126 || (code !== null && code >>> 0 >= 0xc0000000) || by ? said.trim().split("\n").at(-1) || String(by ?? code) : null));
@@ -488,7 +491,7 @@ export class Engines {
           const { engine, store } = this.q;
           if (engine.changing) return;
           const kept = [...Object.values(store.config.backends).flatMap((b) => [b.installed?.dir, b.path]), engine.program].filter((d): d is string => Boolean(d));
-          if (await present(path.join(dir, MARK)) && !kept.some((k) => path.resolve(k) === path.resolve(dir) || inside(k, dir))) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+          if (await present(path.join(dir, MARK)) && !kept.some((k) => path.resolve(k) === path.resolve(dir) || inside(k, dir))) await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
         }
         await fs.rmdir(id).catch(() => {}); // only when empty
       }
