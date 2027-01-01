@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { FamilyReader, sizeProblem } from "./sizes.ts";
+import { sections } from "./pack.ts";
 import { t } from "./i18n.ts";
 
 export interface FileInfo {
@@ -17,6 +18,8 @@ export interface FileInfo {
   /** The picture size a .safetensors declares, as "1024x1024". */
   resolution?: string;
   problem?: string;
+  /** What a .basalt is made of. */
+  parts?: string[];
 }
 
 /** Block length and bytes per block of each ggml type, to know where the last tensor ends. */
@@ -203,8 +206,8 @@ export function keepKnown(files: Iterable<string>): void {
 }
 
 /** A .basalt pack keeps its GGUF metadata as JSON in the "meta" section (64-byte header, then 128-byte section entries). */
-async function basaltInfo(file: string, size: number): Promise<Pick<FileInfo, "architecture" | "contextLength" | "moe">> {
-  const b = await head(file, 65536), info: Pick<FileInfo, "architecture" | "contextLength" | "moe"> = {};
+async function basaltInfo(file: string, size: number): Promise<Pick<FileInfo, "architecture" | "contextLength" | "moe" | "parts">> {
+  const b = await head(file, 65536), info: Pick<FileInfo, "architecture" | "contextLength" | "moe" | "parts"> = { parts: sections(b) };
   for (let i = 0, at = 64; i < b.readUInt32LE(12) && at + 128 <= b.length; i++, at += 128) {
     if (b.toString("latin1", at, at + 5) !== "meta\0") continue;
     const from = Number(b.readBigUInt64LE(at + 64)), end = from + Number(b.readBigUInt64LE(at + 72)), json = new JsonNumbers("gguf_kv");

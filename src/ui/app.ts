@@ -1,7 +1,7 @@
 import type { snapshot } from "../core/server.ts";
 import { downloads, hub, hubActions, navDownloads, submitSearch } from "./hub.ts";
 import { chooseModels, settings } from "./settings.ts";
-import { engineActions, engineDone, engines, news, welcome } from "./engines.ts";
+import { engineActions, engineDone, engines, news, setActions, welcome } from "./engines.ts";
 import { speak, spoken, voice, voiceActions } from "./voice.ts";
 import { draw, imageActions, images, results } from "./images.ts";
 import { contextOf, DEFAULT_CONTEXT, type MetricName, type Model, type OptionSpec } from "../core/types.ts";
@@ -101,7 +101,7 @@ function hero() {
 
 function modelRow(m: Model) {
   const e = state!.engine, b = backendOf(m.backend), current = e.model === m.id && e.status !== "error";
-  const sub = m.problem ? `<span class="bad">${esc(m.problem)}</span>` : !b?.detection.installed ? `<span class="warn">${t`${esc(b?.name ?? m.backend)} is not installed`}</span>`
+  const sub = m.problem ? `<span class="bad">${esc(m.problem)}</span>` : m.notice && b?.detection.installed ? `<span class="warn" title="${esc(m.notice)}">${esc(m.notice)}</span>` : !b?.detection.installed ? `<span class="warn">${t`${esc(b?.name ?? m.backend)} is not installed`}</span>`
     : `${esc(b.name)} · ${n(m.sizeBytes / 2 ** 30, 1)} GiB${m.kind === "text" ? t` · ${n(contextOf(m) / 1024)}K context` : ""}`;
   return `<div class="row"><div class="grow"><div class="clip">${esc(m.name)}</div><div class="dim small clip">${sub}</div></div><div class="actions">${button("edit", m.id, t`Options`, "quiet")}${current ? `<button disabled>${e.status === "ready" ? t`Loaded` : t`In progress`}</button>` : button("load", m.id, t`Load`, "", m.problem || !b?.detection.installed || m.kind !== "text" ? "disabled" : "")}</div></div>`;
 }
@@ -127,9 +127,7 @@ function meters() {
 
 function render() {
   if (!state) return;
-  const has = (page: string) => (page !== "images" && page !== "voice") || state!.models.some((m) => m.kind === (page === "voice" ? "speech" : "image"));
-  if (!has(view)) view = "models";
-  const tabs = (keep: (page: string) => boolean) => Object.entries(VIEWS).filter(([k]) => has(k) && keep(k)).map(([k, [name]]) => button("tab", k, k === "backends" && state!.backends.some((b) => b.update) ? `${name}<span class="dot" title="${t`Updates available`}"></span>` : name, "", k === view ? 'aria-current="page"' : "")).join("");
+  const tabs = (keep: (page: string) => boolean) => Object.entries(VIEWS).filter(([k]) => keep(k)).map(([k, [name]]) => button("tab", k, k === "backends" && state!.backends.some((b) => b.update && b.installed) ? `${name}<span class="dot" title="${t`Updates available`}"></span>` : name, "", k === view ? 'aria-current="page"' : "")).join("");
   put("tabs", tabs((k) => k !== "settings")); put("navEnd", tabs((k) => k === "settings"));
   put("notices", [...(online ? [] : [t`Quarry is not answering. Trying again shortly.`]), ...state.notices].map((x) => `<div class="notice">${esc(x)}</div>`).join(""));
   navDownloads();
@@ -167,8 +165,8 @@ function askPath(kind: "file" | "folder", title: string): Promise<string | null>
 
 function field(o: OptionSpec, m: Model) {
   const value = m.options[o.key];
-  const a = `name="${esc(o.key)}"`;
-  const input = o.type === "select" ? `<select ${a}>${o.choices!.map((c) => `<option ${c === value ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`
+  const a = `name="${esc(o.key)}"`, official = m.architecture ? o.official?.[m.architecture] : undefined;
+  const input = o.type === "select" ? `<select ${a}>${o.choices!.map((c) => `<option ${c === value ? "selected" : ""} value="${esc(c)}">${esc(c)}${official && c !== "auto" && !official.includes(c) ? ` <span class="unofficial">Not officially supported!</span>` : ""}</option>`).join("")}</select>`
     : o.type === "switch" ? `<input type="checkbox" ${a} ${value ? "checked" : ""}>`
     : o.type === "number" ? `<input type="number" step="any" ${a} value="${esc(value)}" ${o.min === undefined ? "" : `min="${esc(o.min)}"`} ${o.max === undefined ? "" : `max="${esc(o.max)}"`} required>`
     : `<input ${a} value="${esc(value)}" spellcheck="false">`;
@@ -188,7 +186,7 @@ function edit(id: string) {
   const options = (b?.options ?? []).filter((o) => o.key !== "cfg" || m.sizes?.cfg == null).filter((o) => o.key !== "parallel" || !m.single), basic = options.filter((o) => o.basic);
   const choices = state!.backends, shown = options;
   d.onclose = null;
-  d.innerHTML = `<form><h1>${esc(m.name)}</h1><p class="dim small" style="overflow-wrap:anywhere">${esc(m.path)}${m.license ? `<br>${t`Licence: ${esc(m.license)}`}` : ""}</p>${basic.length ? `<div class="form">${basic.map((o) => field(o, m)).join("")}</div>` : ""}
+  d.innerHTML = `<form><h1>${esc(m.name)}</h1><p class="dim small" style="overflow-wrap:anywhere">${esc(m.path)}${m.license ? `<br>${t`Licence: ${esc(m.license)}`}` : ""}</p>${m.notice ? `<p class="warn small">${esc(m.notice)}</p>` : ""}${basic.length ? `<div class="form">${basic.map((o) => field(o, m)).join("")}</div>` : ""}
   <details><summary>${t`Advanced`}</summary><div class="form"><label>${t`Name`}<input name=":name" value="${esc(m.name)}" required></label><label>${t`Engine`}<select name=":backend">${choices.map((c) => `<option value="${esc(c.id)}" ${c.id === m.backend ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>${options.filter((o) => !o.basic).map((o) => field(o, m)).join("")}</div></details>
   <p class="bad" id="formError" role="alert"></p><div class="row"><button class="primary">${t`Save`}</button><button type="button" data-act="close">${t`Cancel`}</button><span class="grow"></span>${button("remove", m.id, t`Remove from the list`, "quiet")}</div><p class="dim small" style="margin-top:12px">${t`Changes apply from the next load. The model file is never touched.`}</p></form>`;
   const form = d.querySelector("form")!;
@@ -227,7 +225,7 @@ const ACTIONS: Record<string, (arg: string) => unknown> = {
     await call("POST", "/api/unload", { force: busy });
   },
   refresh: async () => apply(await call("POST", "/api/refresh")),
-  ...imageActions, ...voiceActions, ...hubActions, ...engineActions, agents: chooseModels,
+  ...imageActions, ...voiceActions, ...hubActions, ...engineActions, ...setActions, agents: chooseModels,
   edit, voiceOptions: () => edit(document.querySelector<HTMLSelectElement>("#speak [name=model]")?.value ?? state!.models.find((m) => m.kind === "speech")!.id), editImage: () => edit(document.querySelector<HTMLSelectElement>("#draw [name=model]")!.value),
   context: (v) => { document.querySelector<HTMLInputElement>("#dialog [name=context]")!.value = v; },
   close: () => $<HTMLDialogElement>("dialog").close(),
@@ -253,7 +251,7 @@ document.addEventListener("click", async (ev) => {
 document.addEventListener("change", async (ev) => {
   const el = ev.target as HTMLInputElement, key = el.dataset?.set, agent = el.dataset?.agent;
   if (!key && !agent) return;
-  try { apply(await call("PATCH", "/api/settings", agent ? { agents: { [agent]: { on: el.checked } } } : { [key!]: el.type === "checkbox" ? el.checked : key === "language" ? el.value : Number(el.value) })); }
+  try { apply(await call("PATCH", "/api/settings", agent ? { agents: { [agent]: { on: el.checked } } } : { [key!]: el.type === "checkbox" ? el.checked : key === "language" || key === "cores" ? el.value : Number(el.value) })); }
   catch (e) { toast((e as Error).message); drawn.delete($("view")); el.blur(); apply(await call("GET", "/api/state")); }
 });
 document.addEventListener("submit", async (ev) => {

@@ -33,6 +33,8 @@ export interface EngineDeps {
   pidFile: string;
   onChange(): void;
   lastLoad?(model: Model): LoadProfile | undefined;
+  /** What may help when the engine refuses a model. */
+  advice?(p: Prepared): string;
   saveLoad?(model: Model, profile: LoadProfile): void;
   loadTimeoutMs?: number;
   graceMs?: number;
@@ -175,7 +177,7 @@ export class Engine {
       const deadline = Date.now() + (this.deps.loadTimeoutMs ?? 30 * 60_000);
       for (;;) {
         if (abort.signal.aborted) throw new UserError(t`Loading cancelled.`, 503);
-        if (p.exitText) throw new UserError(t`${backend.name} did not load ${model.name}: ${p.exitText}.${this.lastError()}`, 503);
+        if (p.exitText) throw new UserError(t`${backend.name} did not load ${model.name}: ${p.exitText}.${this.lastError() + (this.deps.advice?.(prepared) ?? "")}`, 503);
         const h = await backend.health(r.baseUrl).catch((): Health => ({ ready: false }));
         if (h.ready && !p.exitText && !abort.signal.aborted) break;
         tracker.sample(Date.now(), h.progress, h.loadedGiB);

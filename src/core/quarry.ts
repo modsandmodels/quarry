@@ -12,6 +12,9 @@ import { ALIGNER, SPEECH, Voices } from "./voices.ts";
 import { isProfile } from "./loading.ts";
 import { findModelFiles, findProjector, inspect, keepKnown } from "./modelfile.ts";
 import { type AgentId, agents, writeGuide } from "./agents.ts";
+import { type Cores, readCores } from "./cores.ts";
+import { unknownParts } from "./pack.ts";
+import { type SetId, SETS } from "./sets.ts";
 import { Downloads } from "./downloads.ts";
 import { Engines } from "./engines.ts";
 import { Newspaper } from "./news.ts";
@@ -83,6 +86,8 @@ export class Quarry {
   readonly news: Newspaper;
   /** The word aligner found among the models. */
   private aligner = "";
+  /** The processor's two kinds of cores; null where there is only one. */
+  cores: Cores | null = null;
   /** The port in use, which a new setting changes only at the next start. */
   port: number | null = null;
 
@@ -92,7 +97,7 @@ export class Quarry {
     this.studio = new Studio(this, home);
     this.voices = new Voices(path.join(home, "voices"));
     this.hub = new Hub(home);
-    this.downloads = new Downloads(home, this.hub, () => this.changed(), () => this.refresh());
+    this.downloads = new Downloads(home, this.hub, () => this.changed(), async (d) => { if (d.set) await this.addSet(d.set, d.dir); await this.refresh(); });
     this.engines = new Engines(this);
     this.news = new Newspaper(this.engines.github);
     this.loadsFile = path.join(home, "loads.json");
@@ -100,6 +105,7 @@ export class Quarry {
       ...engineOptions, pidFile: path.join(home, "engine.json"), onChange: () => { this.engineChanges++; this.changed(); },
       lastLoad: (m) => { const p = this.loads[loadKey(m)]; return isProfile(p) ? p : undefined; },
       saveLoad: (m, p) => { this.loads[loadKey(m)] = p; void writeAtomic(this.loadsFile, JSON.stringify(this.loads)).catch(() => {}); },
+      advice: (p) => this.advice(p),
       prepare: (id) => this.prepare(id), checkMemory: (p) => this.checkMemory(p),
     });
   }
@@ -120,6 +126,7 @@ export class Quarry {
     } finally { this.markReady(); }
     await this.downloads.start();
     this.engines.start();
+    void readCores().then((c) => { if (c) { this.cores = c; this.changed(); } }, () => {});
     this.timer = setInterval(() => void this.tick(), POLL_MS);
   }
 
@@ -177,6 +184,10 @@ export class Quarry {
     this.detections = Object.fromEntries(await Promise.all(this.backends.map(async (b) =>
       [b.id, await b.detect(c.backends[b.id]?.path).catch((e): Detection => ({ installed: false, hint: (e as Error).message }))] as const)));
 
+    for (const b of this.backends) {
+      const d = this.detections[b.id]!;
+      if (d.path && await this.engines.incomplete(b, d.path)) this.detections[b.id] = { installed: false, hint: t`This copy lacks what ${b.name} needs to start. Install it again: Quarry now adds it.` };
+    }
     const files = new Set((await Promise.all(c.modelDirs.map((d) => findModelFiles(d)))).flat());
     const saved = new Map(c.models.map((m) => [m.path, m]));
     const entries: SavedModel[] = [...c.models.filter((m) => m.added || files.has(m.path))];
@@ -206,12 +217,13 @@ export class Quarry {
     // An explicit choice wins; otherwise the first installed backend that reads this file.
     const b = (m.backend && this.backend(m.backend)) || (info.audio && this.backend("audio.cpp")) || candidates.find((c) => this.detections[c.id]?.installed) || candidates[0];
     const options: Options = Object.fromEntries((b?.options ?? []).map((o) => [o.key, m.options?.[o.key] ?? o.default]));
+    const det = b && this.detections[b.id], unread = b?.like === "basalt" && info.parts && det?.path ? await unknownParts(det.path, info.parts).catch(() => []) : [];
     const speech = b?.kind === "speech" ? SPEECH[info.audio ?? ""] : undefined;
     let vision = options.vision !== undefined ? options.vision !== "off" : false;
     if (b?.like === "llama.cpp") vision = Boolean(options.mmproj || (await findProjector(m.path)));
     return {
       id: m.id, path: m.path, name: m.name ?? path.basename(m.path).replace(/(-00001-of-\d+)?\.\w+$/, ""), backend: b?.id ?? m.backend ?? "",
-      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, ...(info.license ? { license: info.license } : {}), moe: info.moe, vision, ...(info.architecture && b?.single?.test(info.architecture) ? { single: true } : {}), ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
+      kind: b?.kind ?? "text", options, sizeBytes: info.sizeBytes, contextLength: info.contextLength, ...(info.license ? { license: info.license } : {}), moe: info.moe, vision, ...(info.architecture ? { architecture: info.architecture } : {}), ...(unread.length ? { notice: t`${b!.name}${det!.version ? ` ${det!.version}` : ""} does not know a part of this file (${unread.join(", ")}): it probably needs a newer version.` } : {}), ...(info.architecture && b?.single?.test(info.architecture) ? { single: true } : {}), ...(b?.kind === "image" ? { sizes: sizesOf(info, m.sizes, m.size) } : {}),
       ...(speech ? { speech: { family: info.audio!, languages: Object.keys(speech.languages), builtin: this.voices.included.filter((v) => !this.voices.list.some((x) => x.id === v.id)).map(({ id, name }) => ({ id, name: tr(name) })), cues: speech.cues === true } } : {}),
       problem: info.problem ?? (b?.kind === "speech" && !speech ? t`Quarry cannot use this audio model${info.audio ? ` (${info.audio})` : ""}.` : undefined) ?? (b ? undefined : t`No engine reads this format.`),
     };
@@ -233,9 +245,31 @@ export class Quarry {
     if ("context" in model.options) model.options.context = contextOf(model);
     if (model.single) model.options.parallel = backend.options.find((o) => o.key === "parallel")!.default; // the engine would refuse to start
     const binary = det.path;
-    const launch = (port: number) => backend.launch({ binary, model, port, options: model.options, accel: this.store.config.backends[backend.id]?.installed?.kind });
+    const choice = this.store.config.cores, cores = this.cores && choice !== "auto" ? { choice, cores: this.cores } : undefined, libraries = backend.needs?.cublas ? await this.engines.libraries() : undefined;
+    const launch = (port: number) => backend.launch({ binary, model, port, options: model.options, accel: this.store.config.backends[backend.id]?.installed?.kind, cores, libraries });
     launch(1); // malformed options fail here, before the running model is stopped
     return { model, backend, binary, launch };
+  }
+
+  /** The engine refused the file: a newer version may read it. Said only where there is a reason to think so. */
+  private advice({ model, backend }: Prepared): string {
+    const u = this.engines.updates[backend.id];
+    return `${model.notice ? ` ${model.notice}` : ""}${u ? ` ${t`${backend.name} ${u.tag} is out: updating it may help.`}` : ""}`;
+  }
+
+  /** A ready-made set has arrived: its main file becomes a model that knows where the others are. */
+  async addSet(id: SetId, dir: string): Promise<void> {
+    const set = SETS.find((s) => s.id === id);
+    if (!set) return;
+    const at = (f: string) => path.join(dir, ...f.split("/")), main = at(set.files.find((f) => !f.role)!.path);
+    const options: Options = { ...set.options, ...Object.fromEntries(set.files.filter((f) => f.role && f.role !== "beside").map((f) => [f.role!, at(f.path)])) };
+    await this.store.update((c) => {
+      // The other files are not models to talk to.
+      for (const f of set.files) if (f.role) { const p = at(f.path); if (!c.models.some((m) => m.path === p)) c.models.push({ id: slug(`${set.id}-${f.role}`), path: p, hidden: true }); }
+      const old = c.models.find((m) => m.path === main);
+      if (old) Object.assign(old, { added: true, hidden: false, backend: set.engine, options: { ...old.options, ...options } });
+      else { let name = set.id as string; for (let n = 2; c.models.some((m) => m.id === name); n++) name = `${set.id}-${n}`; c.models.push({ id: name, path: main, name: set.name, backend: set.engine, added: true, options }); }
+    });
   }
 
   /** How long this model's last load took; image engines read their weights later, so for them it is short. */

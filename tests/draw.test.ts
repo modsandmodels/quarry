@@ -7,12 +7,11 @@ import { test, type TestContext } from "node:test";
 import { DrawClock, expected, totalMs } from "../src/core/draw-clock.ts";
 import { Gallery } from "../src/core/gallery.ts";
 import { studio, tempHome, until } from "./helpers.ts";
+import { fake, putStandIn } from "./stand-in.ts";
 
-const skip = process.platform === "win32"; // the stand-in is a script, which Windows cannot start directly
 async function images(t: TestContext, how: object = {}) {
   const s = await studio(t, {}), bin = path.join(s.home, "sd"), file = path.join(s.dir, "pic.safetensors");
-  await fs.mkdir(bin);
-  await fs.writeFile(path.join(bin, "sd-server"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(import.meta.dirname, "fake-sd.mjs")}" "$@"\n`, { mode: 0o755 });
+  await putStandIn(bin, "sd-server", fake("fake-sd.mjs"));
   await fs.writeFile(file, JSON.stringify(how));
   await s.call("/api/settings", { backends: { "stable-diffusion.cpp": bin } }, "PATCH");
   const { id } = (await s.call("/api/models", { path: file })).json;
@@ -47,7 +46,7 @@ test("ETA delle immagini: assente senza dati, precisa dalla seconda, adattata se
   assert.ok(Math.abs(slow.at + slow.eta! - 19_640) < 3500, String(slow.eta));
 });
 
-test("generazione: salvata con i suoi dati, seguita passo per passo", { skip }, async (t) => {
+test("generazione: salvata con i suoi dati, seguita passo per passo", async (t) => {
   const s = await images(t), phases = new Set<string>();
   const off = s.q.onChange(() => { if (s.q.studio.current) phases.add(s.q.studio.current.phase); });
   assert.equal((await s.draw()).status, 200);
@@ -68,7 +67,7 @@ test("generazione: salvata con i suoi dati, seguita passo per passo", { skip }, 
   assert.equal((await s.call("/api/pictures")).json.items[0].info.seed, 5);
 });
 
-test("generazione annullata, fallita o interrotta: niente file, motivo chiaro, si riparte", { skip }, async (t) => {
+test("generazione annullata, fallita o interrotta: niente file, motivo chiaro, si riparte", async (t) => {
   const s = await images(t, { stepMs: 200 });
   await s.draw();
   await until(() => s.q.studio.current?.phase === "sampling");
@@ -89,7 +88,7 @@ test("generazione annullata, fallita o interrotta: niente file, motivo chiaro, s
   for (const bad of [{ prompt: " " }, { size: "10x10" }, { size: "1000x1001" }, { model: "zzz" }]) assert.ok((await s.draw(bad)).status >= 400);
 });
 
-test("chiudere Quarry durante una generazione non lascia il motore acceso", { skip }, async (t) => {
+test("chiudere Quarry durante una generazione non lascia il motore acceso", async (t) => {
   const s = await images(t, { stepMs: 2000 });
   await s.draw();
   await until(() => s.q.studio.current?.phase === "preparing");
@@ -123,7 +122,7 @@ test("galleria: solo i propri file, eliminazione completa o nessuna", async (t) 
   await fs.stat(path.join(home, "fuori.png"));
 });
 
-test("stima prima di avviare: niente senza misure, poi secondo formato, passi e avvio", { skip }, async (t) => {
+test("stima prima di avviare: niente senza misure, poi secondo formato, passi e avvio", async (t) => {
   const s = await images(t), ask = async (size = "512x768") => (await s.call(`/api/draw/estimate?model=${s.id}&size=${size}`)).json;
   assert.deepEqual(await ask(), { etaMs: null, exact: false, cold: true, size: "512x768" });
   await s.draw(); await s.done();
@@ -148,7 +147,7 @@ test("stima su formati nuovi: due misure insegnano quanto cresce il costo", () =
   assert.equal(totalMs(at(100, 10), 6), 1550);
 });
 
-test("cartella delle immagini: fissa o una volta sola, senza perdere né toccare altro", { skip }, async (t) => {
+test("cartella delle immagini: fissa o una volta sola, senza perdere né toccare altro", async (t) => {
   const s = await images(t), usual = s.q.gallery.dir, a = path.join(s.home, "a"), b = path.join(s.home, "b"), list = async () => (await s.call("/api/pictures")).json.items as { name: string; dir: string }[];
   await fs.mkdir(a); await fs.mkdir(b);
   const png = Buffer.from("89504e470d0a1a0a", "hex");
@@ -176,7 +175,7 @@ test("cartella delle immagini: fissa o una volta sola, senza perdere né toccare
   for (const bad of [{ dir: a }, {}, null, "x"]) assert.equal((await s.call("/api/settings", { pictures: bad }, "PATCH")).status, 400);
 });
 
-test("modifica: versioni collegate all'originale, immagine inviata al motore, originale intatto", { skip }, async (t) => {
+test("modifica: versioni collegate all'originale, immagine inviata al motore, originale intatto", async (t) => {
   const s = await images(t), items = async () => (await s.call("/api/pictures")).json.items, sent = () => s.q.engine.logs.filter((l) => l.includes("request {")).map((l) => JSON.parse(l.slice(l.indexOf("{"))));
   await s.draw(); await s.done();
   const [first] = await items(), bytes = await fs.readFile(path.join(s.q.gallery.dir, first.name));

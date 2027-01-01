@@ -14,12 +14,13 @@ import { newer } from "../src/core/news.ts";
 import { type Asset, type Hardware, packagesFor } from "../src/core/packages.ts";
 import { unpack } from "../src/core/unpack.ts";
 import { studio, tempHome, until } from "./helpers.ts";
+import { putStandIn, standIn } from "./stand-in.ts";
 
-const skip = process.platform === "win32"; // the stand-ins are scripts, which Windows cannot start directly
+const skip = process.platform === "win32"; // links in packages are for the other systems
 const never = new AbortController().signal;
 
 /** A zip with these files; `mode` 0o120000 makes a link. */
-function zip(files: { name: string; text: string; mode?: number; crc?: number }[]): Buffer {
+function zip(files: { name: string; text: string | Buffer; mode?: number; crc?: number }[]): Buffer {
   const parts: Buffer[] = [], list: Buffer[] = [];
   let at = 0;
   for (const f of files) {
@@ -32,7 +33,7 @@ function zip(files: { name: string; text: string; mode?: number; crc?: number }[
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(at, 16);
   return Buffer.concat([...parts, dir, end]);
 }
-const script = (version: string) => `#!/bin/sh\necho "version: ${version}"\n`;
+const script = (version: string) => `console.log("version: ${version}")`;
 
 test("pacchetti: quello giusto per ogni computer, librerie CUDA comprese", () => {
   const as = (...names: string[]): Asset[] => names.map((name) => ({ name, size: 1, url: "", sha256: null }));
@@ -95,7 +96,7 @@ async function github(t: TestContext) {
   };
   return { base, api, files, asked, release, slow };
 }
-const pack = (tag: string, program = "llama-server", text = script(tag)) => ({ [`llama-${tag}-bin-ubuntu-x64.zip`]: zip([{ name: `llama-${tag}/${program}`, text }]) });
+const pack = (tag: string, program = "llama-server", text = script(tag)) => ({ [`llama-${tag}-bin-ubuntu-x64.zip`]: zip(standIn(program, text).map((f) => ({ name: `llama-${tag}/${f.name}`, text: f.data }))) });
 async function shop(t: TestContext) {
   const g = await github(t), s = await studio(t, { testo: {} }), e = s.q.engines;
   e.github.base = g.base; e.github.raw = `${g.base}/raw`;
@@ -106,7 +107,7 @@ async function shop(t: TestContext) {
   return { ...s, g, e, row, install, folders };
 }
 
-test("motori: installa, avvisa, aggiorna, torna indietro e toglie", { skip }, async (t) => {
+test("motori: installa, avvisa, aggiorna, torna indietro e toglie", async (t) => {
   const s = await shop(t), repo = "ggml-org/llama.cpp";
   s.g.release(repo, "b1", 1, pack("b1"));
   const o = (await s.call("/api/engines/llama.cpp")).json;
@@ -132,7 +133,7 @@ test("motori: installa, avvisa, aggiorna, torna indietro e toglie", { skip }, as
   assert.equal((await s.call("/api/engines/llama.cpp", {}, "DELETE")).status, 409); // nothing of ours left
 });
 
-test("motori: un pacchetto rotto, sbagliato o che non parte non tocca quello che c'è", { skip }, async (t) => {
+test("motori: un pacchetto rotto, sbagliato o che non parte non tocca quello che c'è", async (t) => {
   const s = await shop(t), repo = "ggml-org/llama.cpp";
   s.g.release(repo, "b1", 1, pack("b1"));
   await s.install();
@@ -140,7 +141,7 @@ test("motori: un pacchetto rotto, sbagliato o che non parte non tocca quello che
   s.g.release(repo, "b2", 2, pack("b2", "altro"));
   await s.e.check(); await s.install();
   await same(/non contiene llama-server/);
-  s.g.release(repo, "b3", 3, pack("b3", "llama-server", "#!/bin/sh\necho \"llama-server: error while loading shared libraries: libfoo.so.1: cannot open\" >&2\nexit 127\n"));
+  s.g.release(repo, "b3", 3, pack("b3", "llama-server", 'console.error("llama-server: error while loading shared libraries: libfoo.so.1: cannot open"); process.exitCode = 127;'));
   await s.e.check(); await s.install();
   await same(/non parte.*libfoo\.so\.1/);
   s.g.release(repo, "b4", 4, pack("b4"));
@@ -159,7 +160,7 @@ test("motori: un pacchetto rotto, sbagliato o che non parte non tocca quello che
   assert.deepEqual([s.e.job, s.e.last!.n, (await s.row()).installed.tag], [null, n, "b1"]);
 });
 
-test("motori da GitHub: una copia funziona come l'originale, uno nuovo porta il suo quarry.json", { skip }, async (t) => {
+test("motori da GitHub: una copia funziona come l'originale, uno nuovo porta il suo quarry.json", async (t) => {
   const s = await shop(t);
   s.g.api.set("/repos/anna/llama.cpp", { full_name: "anna/llama.cpp", description: "La mia copia", default_branch: "main", source: { full_name: "ggml-org/llama.cpp" } });
   s.g.release("anna/llama.cpp", "b7", 7, pack("b7"));
@@ -188,7 +189,7 @@ test("motori da GitHub: una copia funziona come l'originale, uno nuovo porta il 
   shell("sh");
   const { id: sh } = (await s.call("/api/engines", { repo: "bea/guscio" })).json;
   assert.deepEqual([(await s.row(sh)).detection.installed, await fs.access(path.join(s.home, "partito")).then(() => true, () => false)], [false, false]);
-  s.g.release("bea/novo", "v1.0", 8, { "novo-linux-x64.zip": zip([{ name: "bin/novo-server", text: script("1.0") }]) });
+  s.g.release("bea/novo", "v1.0", 8, { "novo-linux-x64.zip": zip(standIn("novo-server", script("1.0")).map((f) => ({ name: `bin/${f.name}`, text: f.data }))) });
   await s.install({}, own);
   r = await s.row(own);
   assert.deepEqual([r.repo, r.detection.version, s.q.backend(own)!.accepts("a.novo")], ["bea/novo", "1.0", true]);
@@ -198,7 +199,7 @@ test("motori da GitHub: una copia funziona come l'originale, uno nuovo porta il 
   assert.equal((await s.call("/api/engines", { repo: "bea/manca" })).status, 404);
 });
 
-test("motori dal sorgente: si vede cosa cambia e cosa serve per compilare", { skip }, async (t) => {
+test("motori dal sorgente: si vede cosa cambia e cosa serve per compilare", async (t) => {
   const s = await shop(t), sha = (c: string) => c.repeat(40);
   s.g.api.set("/repos/anna/llama.cpp", { full_name: "anna/llama.cpp", default_branch: "main", source: { full_name: "ggml-org/llama.cpp" } });
   s.g.api.set("/repos/anna/llama.cpp/releases", []);
@@ -207,7 +208,7 @@ test("motori dal sorgente: si vede cosa cambia e cosa serve per compilare", { sk
   assert.deepEqual([o.releases, o.best, o.source.commits.map((c: any) => c.title)], [[], null, ["Più veloce", "Prima"]]);
   assert.ok(Array.isArray(o.source.missing) && o.source.with);
   const dir = path.join(s.e.root, id, "x");
-  await fs.mkdir(dir, { recursive: true }); await fs.writeFile(path.join(dir, "llama-server"), script("fatto"), { mode: 0o755 });
+  await putStandIn(dir, "llama-server", script("fatto"));
   await s.q.store.update((c) => { c.backends[id] = { path: dir, installed: { repo: "anna/llama.cpp", tag: "aaaaaaa", at: "2026-12-10T00:00:00Z", variant: "CPU", kind: "cpu", dir, commit: sha("a") } }; });
   await s.q.refresh(); await s.e.check();
   assert.equal((await s.row(id)).update.tag, "bbbbbbb");
@@ -244,10 +245,10 @@ test("motori dal sorgente: compila, tiene solo il programma, e un sorgente rotto
 });
 
 const exists = (f: string) => fs.lstat(f).then(() => true, () => false);
-test("motori: chi annulla o non risponde non sostituisce quello che c'è", { skip }, async (t) => {
+test("motori: chi annulla o non risponde non sostituisce quello che c'è", async (t) => {
   const s = await shop(t), repo = "ggml-org/llama.cpp";
   s.g.release(repo, "b1", 1, pack("b1")); await s.install();
-  s.g.release(repo, "b2", 2, pack("b2", "llama-server", "#!/bin/sh\nexec sleep 30\n")); await s.e.check();
+  s.g.release(repo, "b2", 2, pack("b2", "llama-server", "setTimeout(() => {}, 30_000)")); await s.e.check();
   s.e.patienceMs = 300;
   await s.install();
   assert.match(s.e.last!.error!, /non ha risposto in tempo/);
@@ -258,15 +259,15 @@ test("motori: chi annulla o non risponde non sostituisce quello che c'è", { ski
   s.e.cancel(); await s.e.settled();
   assert.equal((await s.row()).installed.tag, "b1");
   // Killed from outside is not an answer either.
-  s.g.release(repo, "b3", 3, pack("b3", "llama-server", "#!/bin/sh\nkill -9 $$\n")); await s.e.check(); await s.install();
+  s.g.release(repo, "b3", 3, pack("b3", "llama-server", process.platform === "win32" ? "process.exit(0xc0000005 | 0)" : 'process.kill(process.pid, "SIGKILL")')); await s.e.check(); await s.install();
   assert.match(s.e.last!.error!, /non parte/);
   assert.deepEqual([(await s.row()).installed.tag, (await s.folders()).length], ["b1", 1]);
 });
 
-test("motori: la pulizia tocca solo ciò che Quarry ha creato", { skip }, async (t) => {
+test("motori: la pulizia tocca solo ciò che Quarry ha creato", async (t) => {
   const s = await shop(t), away = path.join(s.home, "altrove"), mine = path.join(s.e.root, "miei", "v1");
   await fs.mkdir(path.join(away, "v0"), { recursive: true }); await fs.writeFile(path.join(away, "v0", ".quarry-engine"), "");
-  await fs.mkdir(mine, { recursive: true }); await fs.symlink(away, path.join(s.e.root, "legato"));
+  await fs.mkdir(mine, { recursive: true }); await fs.symlink(away, path.join(s.e.root, "legato"), "junction");
   const old = path.join(s.e.root, "llama.cpp", "vecchio"); await fs.mkdir(old, { recursive: true }); await fs.writeFile(path.join(old, ".quarry-engine"), "");
   s.g.release("ggml-org/llama.cpp", "b1", 1, pack("b1"));
   s.q.store.warning = "impostazioni perse"; await s.install();
@@ -275,9 +276,9 @@ test("motori: la pulizia tocca solo ciò che Quarry ha creato", { skip }, async 
   assert.deepEqual([await exists(old), await exists(mine), await exists(path.join(away, "v0")), (await s.folders()).length], [false, true, true, 1]);
 });
 
-test("motori da GitHub: aggiungerne uno non esegue, non sovrascrive e non dà istruzioni a nessuno", { skip }, async (t) => {
+test("motori da GitHub: aggiungerne uno non esegue, non sovrascrive e non dà istruzioni a nessuno", async (t) => {
   const s = await shop(t), old = path.join(s.home, "vecchio"), own = path.join(s.home, "backends", "mio.json"), m = { executable: "tool", extensions: [".x"], args: ["{port}"], versionArgs: ["-c"] };
-  await fs.mkdir(old); await fs.writeFile(path.join(old, "tool"), `#!/bin/sh\ntouch ${s.home}/partito\n`, { mode: 0o755 });
+  await putStandIn(old, "tool", `require("fs").writeFileSync(${JSON.stringify(path.join(s.home, "partito"))}, "")`);
   await s.q.store.update((c) => { c.backends.orfano = { path: old }; });
   await fs.writeFile(own, JSON.stringify({ ...m, id: "altro" }));
   const add = async (repo: string, x: object) => { s.g.api.set(`/repos/${repo}`, { full_name: repo, source: null }); s.g.files.set(`/raw/${repo}/HEAD/quarry.json`, Buffer.from(JSON.stringify({ ...m, ...x }))); return s.call("/api/engines", { repo }); };
@@ -293,11 +294,11 @@ test("motori da GitHub: aggiungerne uno non esegue, non sovrascrive e non dà is
     assert.throws(() => fromManifest({ ...m, id: "x", options: [o] }, "x.json"), /ogni opzione/, JSON.stringify(o));
 });
 
-test("pacchetti senza somma: quello scaricato per uno non serve per un altro", { skip }, async (t) => {
+test("pacchetti senza somma: quello scaricato per uno non serve per un altro", async (t) => {
   const s = await shop(t), bare = (r: any) => { r.assets[0].digest = null; }, list = (repo: string) => s.g.api.get(`/repos/${repo}/releases`) as any[];
-  s.g.release("ggml-org/llama.cpp", "b1", 1, pack("b1", "llama-server", "#!/bin/sh\nexit 127 # 1\n")); bare(list("ggml-org/llama.cpp")[0]);
+  s.g.release("ggml-org/llama.cpp", "b1", 1, pack("b1", "llama-server", "process.exit(127) // 1")); bare(list("ggml-org/llama.cpp")[0]);
   await s.install(); assert.match(s.e.last!.error!, /non parte/);
-  const url = "/dl/b1/llama-b1-bin-ubuntu-x64.zip", was = s.g.files.get(url)!, now = pack("b1", "llama-server", '#!/bin/sh\necho "version: 7"\n')["llama-b1-bin-ubuntu-x64.zip"]!;
+  const url = "/dl/b1/llama-b1-bin-ubuntu-x64.zip", was = s.g.files.get(url)!, now = pack("b1", "llama-server", script("7"))["llama-b1-bin-ubuntu-x64.zip"]!;
   s.g.files.set(url, Buffer.concat([now, Buffer.alloc(Math.max(0, was.length - now.length))])); list("ggml-org/llama.cpp")[0].assets[0].size = s.g.files.get(url)!.length;
   await s.e.check().catch(() => {}); (s.e.github as any).kept.clear(); await s.install();
   assert.deepEqual([s.e.last!.error, (await s.row()).detection.version], [null, "7"]);
@@ -310,4 +311,63 @@ test("novità di Quarry: si avvisa solo di una versione più nuova, e un repo pr
   s.g.release(s.q.news.repo, "v99.0.0", 9, {}); s.g.release(s.q.news.repo, "v99.1.0", 10, {}, { prerelease: true });
   await s.e.check();
   assert.deepEqual([(await s.call("/api/state")).json.news.version, s.q.news.found!.notes], ["99.0.0", "Novità di **v99.0.0**"]);
+});
+
+test("Basalt: Quarry aggiunge l'ambiente Python e cuBLAS, una volta sola, e riconosce una copia incompleta", async (t) => {
+  const s = await shop(t), windows = process.platform === "win32", os = windows ? "windows" : "linux", repo = "jesdga95/basalt";
+  s.e.hardware = async () => ({ os, arch: "x64", nvidia: 620, gpu: true });
+  s.e.redist = `${s.g.base}/dl`;
+  const basalt = (v: string) => ({ [`basalt-${v}-${os}-x64.zip`]: zip([...standIn("basalt", `console.log("basalt ${v.slice(1)}")`).map((f) => ({ name: `basalt-${v}/bin/${f.name}`, text: f.data })), { name: `basalt-${v}/uv.lock`, text: "x", mode: 0o100644 }]) });
+  // What uv would do here: an environment in the folder it is started from.
+  const uv = 'const fs = require("fs"); if (fs.existsSync("rotto")) { console.error("error: niente rete"); process.exit(2); } fs.mkdirSync(".venv"); fs.writeFileSync(".venv/args", process.argv.slice(2).join(" "));';
+  const own = path.join(s.e.root, "tools", "uv", "uv");
+  if (windows) { await putStandIn(path.join(s.home, "uv"), "uv", uv); s.e.uv = async () => path.join(s.home, "uv", "uv.exe"); }
+  else {
+    const at = path.join(s.home, "uv-x"); await putStandIn(at, "uv", uv);
+    s.g.release("astral-sh/uv", "0.14.0", 1, { "uv-x86_64-unknown-linux-gnu.tar.gz": execFileSync("tar", ["-C", s.home, "-czf", "-", "uv-x"]) });
+    s.e.uv = async () => (await exists(own) ? own : null);
+  }
+  const library = windows ? "cublas64_13.dll" : "libcublas.so.13", blas = zip([{ name: `libcublas/lib/${library}`, text: "x" }, { name: "libcublas/LICENSE", text: "NVIDIA" }, { name: "libcublas/include/cublas.h", text: "x" }]);
+  s.g.files.set("/dl/libcublas/blas.zip", blas);
+  s.g.files.set("/dl/redistrib_13.0.2.json", Buffer.from(JSON.stringify({ libcublas: { [`${os}-x86_64`]: { relative_path: "libcublas/blas.zip", sha256: createHash("sha256").update(blas).digest("hex"), size: String(blas.length) } } })));
+  s.e.hasCublas = async () => (await s.e.libraries()) !== undefined;
+  s.g.release(repo, "v0.11.0", 1, basalt("v0.11.0"));
+  const o = (await s.call("/api/engines/basalt")).json;
+  assert.deepEqual(o.extras.map((x: any) => x.name), windows ? ["cuBLAS 13"] : ["uv", "cuBLAS 13"]);
+  assert.match(o.extras.at(-1).license, /nvidia/);
+  await s.install({}, "basalt");
+  assert.equal(s.e.last!.error, null);
+  const dir = (await s.row("basalt")).detection.path, top = path.dirname(path.dirname(dir));
+  assert.equal(await fs.readFile(path.join(top, ".venv", "args"), "utf8"), "sync --frozen --no-progress");
+  assert.deepEqual((await fs.readdir(path.join(s.e.root, "tools", "cublas"))).sort(), ["LICENSE", library].sort());
+  // The next version finds them in place.
+  s.g.release(repo, "v0.12.0", 2, basalt("v0.12.0")); await s.e.check();
+  assert.deepEqual((await s.call("/api/engines/basalt")).json.extras, []);
+  await s.install({}, "basalt");
+  assert.deepEqual([s.e.last!.error, (await s.row("basalt")).installed.tag, await exists(path.join(s.e.root, "tools", "cublas", library))], [null, "v0.12.0", true]);
+  // A failed environment leaves the version in use alone.
+  const broken = basalt("v0.13.0"), [name] = Object.keys(broken) as [string];
+  broken[name] = zip([...standIn("basalt", "").map((f) => ({ name: `basalt/bin/${f.name}`, text: f.data })), { name: "basalt/uv.lock", text: "x" }, { name: "basalt/rotto", text: "x" }]);
+  s.g.release(repo, "v0.13.0", 3, broken); await s.e.check(); await s.install({}, "basalt");
+  assert.match(s.e.last!.error!, /Python.*niente rete/);
+  assert.equal((await s.row("basalt")).installed.tag, "v0.12.0");
+  // Copies from before this had no environment: said, instead of failing at the first model.
+  await fs.rm(path.join(path.dirname(path.dirname((await s.row("basalt")).detection.path)), ".venv"), { recursive: true });
+  await s.q.refresh();
+  const r = await s.row("basalt");
+  assert.deepEqual([r.detection.installed, /Installala di nuovo/.test(r.detection.hint)], [false, true]);
+});
+
+test("motori: di una copia dell'utente si dice solo che è vecchia, senza toccarla", async (t) => {
+  const s = await shop(t), mine = path.join(s.home, "mio-basalt");
+  s.e.hardware = async () => ({ os: "linux", arch: "x64", nvidia: 620, gpu: true });
+  await putStandIn(mine, "basalt", 'console.log("basalt 0.10.0")');
+  await s.call("/api/settings", { backends: { basalt: mine } }, "PATCH");
+  s.g.release("jesdga95/basalt", "v0.10.0", 1, { "basalt-v0.10.0-linux-x64.tar.gz": Buffer.from("x") });
+  await s.e.check();
+  assert.equal((await s.row("basalt")).update, null);
+  s.g.release("jesdga95/basalt", "v0.12.0", 2, { "basalt-v0.12.0-linux-x64.tar.gz": Buffer.from("x") });
+  await s.e.check();
+  const r = await s.row("basalt");
+  assert.deepEqual([r.update.tag, r.installed, r.configuredPath], ["v0.12.0", null, mine]);
 });

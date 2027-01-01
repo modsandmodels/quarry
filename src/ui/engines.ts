@@ -1,6 +1,7 @@
 import type { Offer, Offers } from "../core/engines.ts";
 import { $, apply, button, call, esc, go, n, put, state, time, toast } from "./app.ts";
 import { language, t } from "../core/i18n.ts";
+import { bar, controls, doing, fit, progress } from "./hub.ts";
 import { markdown } from "./markdown.ts";
 
 type Row = NonNullable<typeof state>["backends"][number];
@@ -14,7 +15,7 @@ function status(b: Row): string {
   return `<div class="small"><span class="ok">${t`Installed`}</span><span class="dim">${[i ? i.tag : d.version ?? "", i?.variant ?? "", i ? "" : t`in a folder of yours`].filter(Boolean).map((x) => ` · ${esc(x)}`).join("")}</span>${b.update ? ` · <span class="warn">${t`${esc(b.update.tag)} is out`}</span>` : ""}</div>`;
 }
 
-const PHASES = { download: t`Downloading`, check: t`Checking`, unpack: t`Unpacking`, source: t`Reading the sources`, build: t`Building` };
+const PHASES = { download: t`Downloading`, check: t`Checking`, unpack: t`Unpacking`, python: t`Preparing Python`, source: t`Reading the sources`, build: t`Building` };
 function working(): string {
   const j = state!.job!, part = j.totalBytes ? j.doneBytes / j.totalBytes : null;
   const more = j.phase === "download" ? [part === null ? "" : `${n(Math.floor(part * 100))}%`, size(j.totalBytes), j.etaMs === null ? "" : t`about ${time(j.etaMs)} left`] : j.phase === "build" ? [part === null ? "" : `${n(Math.floor(part * 100))}%`, t`${time(Date.now() - j.since)} so far`] : [];
@@ -27,7 +28,7 @@ export function engines() {
   <p class="dim under">${t`Engines run the models. Install only the ones you need.`}</p><div class="list">${s.backends.map((b) => {
     const busy = s.job?.id === b.id, off = s.job ? "disabled" : "";
     const act = busy ? button("engineCancel", "", t`Cancel`) : !b.repo ? `${b.homepage ? `<a class="button" href="${esc(b.homepage)}" target="_blank" rel="noreferrer">${t`Website`}</a>` : ""}${button("locate", b.id, b.detection.installed ? t`Change folder` : t`Choose folder`)}`
-      : b.update ? `${button("engine", b.id, t`What's new`, "quiet")}${button("engineUpdate", b.id, t`Update`, "primary", off)}` : b.detection.installed ? button("engine", b.id, t`Details`, "quiet") : button("engine", b.id, t`Install`, "", off);
+      : b.update && b.installed ? `${button("engine", b.id, t`What's new`, "quiet")}${button("engineUpdate", b.id, t`Update`, "primary", off)}` : b.detection.installed ? button("engine", b.id, t`Details`, "quiet") : button("engine", b.id, t`Install`, "", off);
     return `<div class="row"><div class="grow"><div>${esc(b.name)}</div><div class="dim small">${esc(b.description)}</div>${busy ? working() : status(b)}</div><div class="actions">${act}</div></div>`;
   }).join("")}</div>`);
 }
@@ -51,6 +52,7 @@ export async function engine(id: string) {
   <p class="dim small">${now ? `${t`Installed: ${esc([now.tag, now.variant].filter(Boolean).join(" · "))}`} · ${day(now.at)}` : b.detection.installed ? t`Installed in a folder of yours: ${esc(b.configuredPath ?? b.detection.path ?? "")}. Quarry can install its own copy, and keep it up to date.` : esc(b.description)}</p>
   ${o.releases.length ? `<div class="form"><label>${t`Version`}<select name="tag">${o.releases.map((r) => `<option value="${esc(r.tag)}">${esc(r.tag)} · ${day(r.at)}</option>`).join("")}</select></label><label>${t`Package`}<select name="package"></select></label></div>` : ""}
   ${source ? `<p style="margin-top:16px">${o.releases.length ? "" : `${t`This project publishes nothing ready for this computer.`} `}${source.missing.length ? `<span class="warn">${t`To build it from the sources, install first: ${esc(source.missing.join(", "))}.`}</span>` : t`Quarry builds it here from the sources, for ${source.with}. It takes some minutes, and the computer will be busy.`}</p>` : !o.releases.length ? `<p class="warn" style="margin-top:16px">${t`This project publishes nothing ready for this computer.`}</p>` : ""}
+  ${o.extras.length ? `<p class="dim small">${t`It also needs: ${o.extras.map((x) => `${esc(x.name)} (${size(x.size)}${x.license ? `, <a href="${esc(x.license)}" target="_blank" rel="noreferrer">${t`licence`}</a>` : ""})`).join(", ")}. Quarry downloads it once, from who publishes it.`}</p>` : ""}
   <div id="engineNotes" class="notes"></div><p class="bad" id="formError" role="alert"></p>
   <div class="row"><button class="primary" id="engineGo"></button><button type="button" data-act="close">${t`Close`}</button><span class="grow"></span>${button("locate", id, t`Choose folder`, "quiet")}${now || b.added ? button("engineRemove", id, t`Remove`, "quiet") : ""}</div></form>`;
   const form = d.querySelector("form")!, tag = form.elements.namedItem("tag") as HTMLSelectElement | null, pack = form.elements.namedItem("package") as HTMLSelectElement | null, start = $<HTMLButtonElement>("engineGo");
@@ -77,7 +79,7 @@ export async function engine(id: string) {
   const label = () => {
     const r = chosen(), p = r?.packages.find((x) => x.name === pack!.value), same = now && r?.tag === now.tag, busy = state!.job !== null;
     const verb = !r ? (now?.commit ? (source?.commits[0]?.sha === now.commit ? t`Build again` : t`Update`) : t`Build and install`) : same ? t`Install again` : now ? (r.at > now.at ? t`Update` : t`Go back to this one`) : t`Install`;
-    start.textContent = p ? `${verb} · ${size(p.size)}` : verb;
+    start.textContent = p ? `${verb} · ${size(p.size + o.extras.reduce((a, x) => a + x.size, 0))}` : verb;
     start.disabled = busy || (!r && (!source || source.missing.length > 0));
   };
   const packages = () => {
@@ -127,11 +129,44 @@ export function engineDone() {
   if (r.error) toast(`${row(r.id)?.name ?? r.id}: ${r.error}`); else if (!first) toast(t`${row(r.id)?.name ?? r.id} ${r.tag} is ready.`);
 }
 
+const step = (i: number, done: boolean, title: string, text: string, act: string) => `<li class="row ${done ? "done" : ""}"><span class="step" aria-hidden="true">${done ? "✓" : i}</span><div class="grow"><div>${title}</div>${text}</div><div class="actions">${act}</div></li>`;
+const dim = (x: string) => `<div class="dim small">${x}</div>`;
+
+/** Ready-made models of one kind, each downloaded whole and set up by Quarry. */
+function sets(kind: string, primary: boolean): string {
+  const s = state!;
+  return s.sets.filter((x) => x.kind === kind).map((x) => {
+    const d = s.downloads.find((i) => i.set === x.id && i.status !== "done"), f = fit(x.bytes, false);
+    return `<div class="row"><div class="grow"><div>${esc(x.name)}</div><div class="dim small">${esc(x.about)}</div><div class="small ${d?.status === "error" ? "bad" : "dim"}">${d ? `${n(Math.floor(progress(d) * 100))}% · ${esc(doing(d))}` : `${size(x.bytes)} · <span class="${f.cls}" title="${esc(f.help)}">${f.text}</span> · <a href="${esc(x.license.url)}" target="_blank" rel="noreferrer">${esc(x.license.name)}</a>${x.license.free ? "" : ` · <span class="warn">${t`it sets conditions, read them first`}</span>`}`}</div>${d ? bar(d) : ""}</div><div class="actions">${d ? controls(d) : x.here ? `<span class="dim small">${t`Downloaded`}</span>` : button("setGet", x.id, t`Download`, primary && f.rank <= 1 ? "primary" : "", f.rank > 3 ? "disabled" : "")}</div></div>`;
+  }).join("");
+}
+
+/** What a page for images or voice needs before it can work. */
+export function starter(kind: "image" | "speech"): string {
+  const s = state!, b = s.backends.find((x) => x.kind === kind && !x.added)!, ready = s.backends.some((x) => x.kind === kind && x.detection.installed), busy = s.job?.id === b.id;
+  return `<ol class="list steps">${step(1, ready, t`The engine`, busy ? working() : dim(ready ? esc(b.name) : `${esc(b.name)}. ${esc(b.description)}`), busy ? button("engineCancel", "", t`Cancel`) : ready ? "" : button("engine", b.id, t`Install`, "primary", s.job ? "disabled" : ""))}
+  ${step(2, false, t`A model`, dim(t`Quarry downloads every file it needs and sets it up. Or add one you already have.`), button("addFile", "", t`Add a file`, "quiet"))}</ol><div class="list">${sets(kind, ready)}</div>`;
+}
+/** The same list, when there is already a model. */
+function moreSets(kind: string) {
+  const d = $<HTMLDialogElement>("dialog");
+  d.onclose = null;
+  d.innerHTML = `<h1>${t`Get models`}</h1><div class="list">${sets(kind, false)}</div><div class="row"><button type="button" data-act="close">${t`Close`}</button><span class="grow"></span>${button("addFile", "", t`Add a file`, "quiet")}</div>`;
+  if (!d.open) d.showModal();
+}
+export const setActions: Record<string, (arg: string) => unknown> = {
+  sets: moreSets,
+  setGet: async (id) => {
+    if (!state!.settings.modelDirs.length) apply(await call("PATCH", "/api/settings", { modelDirs: [state!.settings.suggestedDir] }));
+    await call("POST", "/api/hub/sets", { id });
+    const d = $<HTMLDialogElement>("dialog");
+    if (d.open) { d.close(); toast(t`Downloading. The bar on the left shows how it goes.`); }
+  },
+};
+
 /** The first steps, until there is a model. */
 export function welcome(): string {
   const s = state!, runs = s.backends.filter((b) => b.kind === "text" && b.detection.installed), dirs = s.settings.modelDirs, busy = s.job && s.backends.find((b) => b.id === s.job!.id);
-  const step = (i: number, done: boolean, title: string, text: string, act: string) => `<li class="row ${done ? "done" : ""}"><span class="step" aria-hidden="true">${done ? "✓" : i}</span><div class="grow"><div>${title}</div>${text}</div><div class="actions">${act}</div></li>`;
-  const dim = (x: string) => `<div class="dim small">${x}</div>`;
   return `<h2>${t`Three steps to start`}</h2><ol class="list steps">${step(1, runs.length > 0, t`An engine to run the models`, busy ? working() : dim(runs.length ? runs.map((b) => esc(b.name)).join(", ") : t`llama.cpp runs GGUF models on almost any computer.`), busy ? button("engineCancel", "", t`Cancel`) : runs.length ? button("tab", "backends", t`Engines`, "quiet") : `${button("engine", "llama.cpp", t`Install`, "primary")}${button("tab", "backends", t`Others`, "quiet")}`)}
   ${step(2, dirs.length > 0, t`A folder for the models`, dim(dirs.length ? dirs.map(esc).join(", ") : t`If you already have some, choose their folder: Quarry leaves the files where they are.`), dirs.length ? button("addDir", "", t`Add folder`, "quiet") : `${button("useDir", s.settings.suggestedDir, t`Use ${esc(s.settings.suggestedDir.replace(/^\/.*\//, "~/"))}`, runs.length ? "primary" : "", `title="${esc(s.settings.suggestedDir)}"`)}${button("addDir", "", t`Choose a folder`, "quiet")}`)}
   ${step(3, false, t`A model`, dim(t`Quarry marks the versions that fit in your memory.`), `${button("tab", "hub", t`Get models`, runs.length && dirs.length ? "primary" : "")}${button("addFile", "", t`Add a file`, "quiet")}`)}</ol>`;

@@ -1,7 +1,8 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { UserError } from "./types.ts";
-import { writeAtomic } from "./util.ts";
+import { sections, unknownParts } from "./pack.ts";
+import { eachLimited, writeAtomic } from "./util.ts";
 import { t } from "./i18n.ts";
 
 export interface HubFile { path: string; size: number; sha256: string }
@@ -111,6 +112,16 @@ export class Hub {
     if (rev !== undefined && !/^[0-9a-f]{40}$/.test(rev)) throw new UserError(t`Invalid version.`);
     const info = await this.json(`/api/models/${id}`, this.token, id), sha = rev ?? info.sha;
     if (!/^[0-9a-f]{40}$/.test(sha)) throw new UserError(t`The answer from Hugging Face cannot be read.`, 502);
+    const files = await this.files(id, sha);
+    return { id, rev: sha, url: `${this.base}/${id}`, gated: Boolean(info.gated), ...choicesOf(files), about: {
+      downloads: Number(info.downloads) || 0, likes: Number(info.likes) || 0, updated: text(info.lastModified), license: text(info.cardData?.license_name) ?? text(info.cardData?.license), open: !info.gated && !text(info.cardData?.license_name) && OPEN.has(String(info.cardData?.license)),
+      architecture: text(info.gguf?.architecture), parameters: count(info.gguf?.total), context: count(info.gguf?.context_length), vision: info.pipeline_tag === "image-text-to-text",
+      tags: Array.isArray(info.tags) ? info.tags.filter((t: unknown) => typeof t === "string") : [],
+    } };
+  }
+
+  /** Every large file of a repository at one version. */
+  private async files(id: string, sha: string): Promise<HubFile[]> {
     const files: HubFile[] = [];
     let url: string | null = `/api/models/${id}/tree/${sha}?recursive=true`;
     for (let page = 0; url && page < 20; page++) {
@@ -119,11 +130,48 @@ export class Hub {
       for (const f of list) if (f?.type === "file" && typeof f.path === "string" && /^[0-9a-f]{64}$/.test(f.lfs?.oid) && Number.isSafeInteger(f.lfs.size)) files.push({ path: f.path, size: f.lfs.size, sha256: f.lfs.oid });
       url = next(r);
     }
-    return { id, rev: sha, url: `${this.base}/${id}`, gated: Boolean(info.gated), ...choicesOf(files), about: {
-      downloads: Number(info.downloads) || 0, likes: Number(info.likes) || 0, updated: text(info.lastModified), license: text(info.cardData?.license_name) ?? text(info.cardData?.license), open: !info.gated && !text(info.cardData?.license_name) && OPEN.has(String(info.cardData?.license)),
-      architecture: text(info.gguf?.architecture), parameters: count(info.gguf?.total), context: count(info.gguf?.context_length), vision: info.pipeline_tag === "image-text-to-text",
-      tags: Array.isArray(info.tags) ? info.tags.filter((t: unknown) => typeof t === "string") : [],
-    } };
+    return files;
+  }
+
+  /** These files, as their repositories have them now. */
+  async wanted(list: { repo: string; path: string }[]): Promise<(HubFile & { repo: string; rev: string })[]> {
+    const repos = new Map(await Promise.all([...new Set(list.map((f) => f.repo))].map(async (id) => {
+      const { sha } = await this.json(`/api/models/${id}`, this.token, id);
+      if (!/^[0-9a-f]{40}$/.test(sha)) throw new UserError(t`The answer from Hugging Face cannot be read.`, 502);
+      return [id, { rev: sha as string, files: await this.files(id, sha) }] as const;
+    })));
+    return list.map(({ repo, path: p }) => {
+      const r = repos.get(repo)!, f = r.files.find((x) => x.path === p);
+      if (!f) throw new UserError(t`${p} is no longer in ${repo}.`, 404);
+      return { ...f, repo, rev: r.rev };
+    });
+  }
+
+  private heads = new Map<string, Promise<string[]>>();
+  /** What a .basalt is made of, from its first 64 KiB. Files never change under the same version, so each is read once. */
+  private parts(id: string, rev: string, file: string): Promise<string[]> {
+    const url = this.fileUrl(id, rev, file);
+    let h = this.heads.get(url);
+    if (!h) {
+      if (this.heads.size >= 500) this.heads.delete(this.heads.keys().next().value!);
+      this.heads.set(url, h = (async () => {
+        const r = await fetch(url, { headers: { ...this.headers(), range: "bytes=0-65535" }, signal: AbortSignal.timeout(15_000) });
+        if (!r.ok) { await r.body?.cancel(); throw this.explain(r.status, id); }
+        return sections(await limited(r, 65_536));
+      })());
+      h.catch(() => this.heads.delete(url));
+    }
+    return h;
+  }
+
+  /** Versions that the engine here does not fully know, with the parts that are new to it. */
+  async newer(id: string, rev: string, program: string): Promise<Record<string, string[]>> {
+    const { choices } = await this.repo(id, rev), out: Record<string, string[]> = {};
+    await eachLimited(choices.filter((c) => c.files[0]!.path.endsWith(".basalt")).slice(0, 60), 6, async (c) => {
+      const unread = await this.parts(id, rev, c.files[0]!.path).then((p) => unknownParts(program, p), () => []);
+      if (unread.length) out[c.name] = unread;
+    });
+    return out;
   }
 
   /** The description as its author wrote it, without the header meant for the site. Untrusted: the window cleans it. */

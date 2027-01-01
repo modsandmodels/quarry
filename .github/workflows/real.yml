@@ -1,0 +1,23 @@
+name: real
+# Engines, models, pictures and voices for real on clean computers, Windows included. Gigabytes of downloads: started by hand before a release.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        what: [text, images, voice, basalt]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: node scripts/try-for-real.ts ${{ matrix.what }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.what }}-${{ matrix.os }}", path: made/, if-no-files-found: ignore }

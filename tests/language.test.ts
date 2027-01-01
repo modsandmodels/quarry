@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { builtin } from "../src/core/backends/index.ts";
 import { language, setLanguage, setSystemLocale, t, tr } from "../src/core/i18n.ts";
 import { IT } from "../src/core/it.ts";
+import { SETS } from "../src/core/sets.ts";
 import { Store } from "../src/core/store.ts";
 import { studio, tempHome } from "./helpers.ts";
 
@@ -44,6 +45,7 @@ test("lingue: ogni testo del codice ha la sua traduzione, con gli stessi valori"
   const used = new Set<string>();
   for (const f of files) for (const k of keys(await fs.readFile(path.join(root, f), "utf8"))) used.add(k);
   for (const b of builtin) for (const s of [b.description, ...b.options.flatMap((o) => [o.label, o.help ?? ""])]) if (s) used.add(s);
+  for (const x of SETS) used.add(x.about);
   const voices = path.join(root, "..", "assets", "voices");
   for (const f of await fs.readdir(voices)) if (f.endsWith(".json")) used.add(JSON.parse(await fs.readFile(path.join(voices, f), "utf8")).name);
   assert.ok(used.size > 400, String(used.size));

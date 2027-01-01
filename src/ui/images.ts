@@ -2,6 +2,7 @@ import type { Picture } from "../core/gallery.ts";
 import { grouped, listed, type ModelSizes, pixels, ratio, sides, sizeProblem } from "../core/sizes.ts";
 import type { Estimate } from "../core/draw.ts";
 import type { Model } from "../core/types.ts";
+import { starter } from "./engines.ts";
 import { $, apply, button, call, esc, n, put, state, time, toast, bridge } from "./app.ts";
 import { language, t } from "../core/i18n.ts";
 
@@ -46,7 +47,12 @@ async function reload() {
 
 export function images() {
   const list = state!.models.filter((m) => m.kind === "image"), d = state!.drawing;
-  put("view", `<h2>${t`Images`}</h2><form id="draw"><div class="form"><label>${t`Model`}<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>
+  if (!list.length) { // pictures made before stay within reach
+    put("view", `<h2>${t`Images`}</h2>${starter("image")}<div class="row" id="galleryBar"></div><div class="gallery" id="gallery"></div>`);
+    if (state!.pictures.version !== loadedVersion) void reload();
+    return gallery();
+  }
+  put("view", `<div class="row"><h2 class="grow">${t`Images`}</h2>${button("sets", "image", t`Get models`, "quiet")}</div><form id="draw"><div class="form"><label>${t`Model`}<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>
   <label>${t`Size`}<select name="size"></select></label><label class="wide"><span id="promptLabel">${t`Description`}</span><textarea name="prompt" rows="4" required></textarea></label></div>
   <div class="row"><button class="primary" id="drawButton" data-key="draw">${t`Generate`}</button>${button("sizes", "", t`Sizes`, "quiet")}${button("editImage", "", t`Options`, "quiet")}<span class="grow"></span><span class="dim" id="expected" role="status"></span></div>
   <div class="row folder"><span class="dim small clip" id="folder"></span>${button("folder", "", t`Change`, "quiet")}</div><p class="dim small">${t`The text model is unloaded, and comes back with the next message.`}</p></form>

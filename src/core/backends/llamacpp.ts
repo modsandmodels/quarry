@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Backend } from "../types.ts";
 import { num, sleep, splitArgs } from "../util.ts";
+import { maskFor, threadsFor } from "../cores.ts";
 import { CONTEXT, EXTRA, findBinary, healthStatus, parallel } from "./shared.ts";
 import { t } from "../i18n.ts";
 
@@ -34,14 +35,15 @@ export const llamacpp: Backend = {
   ],
   accepts: (p) => /\.gguf$/i.test(p),
   detect: (p) => findBinary("llama-server", p, ["", "bin", "build/bin"], t`Install llama.cpp, or choose the folder of llama-server.`, ["--version"]),
-  launch({ binary, model, port, options: o }) {
+  launch({ binary, model, port, options: o, cores }) {
     const args = ["--model", model.path, "--alias", model.id, "--host", "127.0.0.1", "--port", String(port), "--gpu-layers", String(o.gpuLayers)];
     if (Number(o.context) > 0) args.push("--ctx-size", String(o.context));
     // Without a shared cache llama.cpp cuts the context in N parts, and clients were told the whole of it.
     if (Number(o.parallel) > 0) args.push("--parallel", String(o.parallel), ...(Number(o.parallel) > 1 ? ["--kv-unified"] : []));
     if (o.kv !== "auto") args.push("--cache-type-k", String(o.kv), "--cache-type-v", String(o.kv));
     if (Number(o.cpuMoe) > 0) args.push("--n-cpu-moe", String(o.cpuMoe));
-    if (Number(o.threads) > 0) args.push("--threads", String(o.threads));
+    if (Number(o.threads) > 0) args.push("--threads", String(o.threads)); else if (cores) args.push("--threads", String(threadsFor(cores)));
+    if (cores && process.platform !== "darwin") args.push("--cpu-mask", maskFor(cores));
     if (o.mmproj) args.push("--mmproj", String(o.mmproj));
     return { command: binary, cwd: path.dirname(binary), args: [...args, ...splitArgs(String(o.extraArgs))] };
   },

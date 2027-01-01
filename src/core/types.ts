@@ -1,4 +1,5 @@
 /** Everything a backend has to tell Quarry. See docs/backends.md. */
+import type { CoreUse } from "./cores.ts";
 import type { Accel } from "./packages.ts";
 import type { ModelSizes } from "./sizes.ts";
 
@@ -17,6 +18,8 @@ export interface OptionSpec {
   help?: string;
   /** Shown at once. Everything else waits under "Avanzate". */
   basic?: boolean;
+  /** Which choices the engine's makers support, by model architecture. The others stay on offer, with a note beside them. */
+  official?: Record<string, string[]>;
 }
 
 export interface Model {
@@ -32,6 +35,10 @@ export interface Model {
   /** true/false when the file says so, undefined when unknown. */
   moe?: boolean;
   vision?: boolean;
+  /** As the file names it. */
+  architecture?: string;
+  /** It may still load: something the user should know first. */
+  notice?: string;
   /** As its file declares it. */
   license?: string;
   /** The engine answers one request at a time with this model, whatever it is asked. */
@@ -84,6 +91,10 @@ export interface LaunchContext {
   options: Options;
   /** What the installed package runs on, when Quarry installed it. */
   accel?: Accel;
+  /** Which processor cores to use, where they differ and the user chose. */
+  cores?: CoreUse;
+  /** Folder of the system libraries Quarry downloaded for this engine. */
+  libraries?: string;
 }
 
 export interface Launch {
@@ -123,6 +134,8 @@ export interface Backend {
   prefer?: Accel[];
   /** How to build it with cmake, for copies that publish no packages. */
   build?: { target: string; cuda?: string[]; vulkan?: string[] };
+  /** What its packages leave out and Quarry adds: a Python environment made by uv, and NVIDIA's cuBLAS. */
+  needs?: { uv?: boolean; cublas?: boolean };
   /** The JSON file that describes it, for those added. */
   file?: string;
   /** The built-in engine it works like: itself, for that one. */

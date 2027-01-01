@@ -7,6 +7,8 @@ import { language, t } from "../core/i18n.ts";
 let format = "", text = "", sort = "downloads", results: HubResult[] | null = null, next: string | null = null, busy = false, failed = "", asked = 0;
 /** The model on the right. */
 let open: string | null = null, reading = false;
+/** Versions with parts that the Basalt here does not know, by repository. */
+const ahead = new Map<string, Record<string, string[]>>();
 const repos = new Map<string, HubRepo | string>(), readmes = new Map<string, string | null>();
 let eye = true, folder = "";
 /** Repository whose whole list of versions is on show. */
@@ -63,15 +65,16 @@ function show(id: string | null, chosen = true) {
     call("GET", `/api/hub/repo?id=${encodeURIComponent(id)}`).then((r: HubRepo) => {
       repos.set(id, r);
       hub();
+      if (r.choices.some((c) => c.files[0]!.path.endsWith(".basalt"))) call("GET", `/api/hub/newer?${new URLSearchParams({ id, rev: r.rev })}`).then((x) => { ahead.set(id, x); hub(); }, () => {});
       if (!readmes.has(id)) call("GET", `/api/hub/readme?${new URLSearchParams({ id, rev: r.rev })}`).then((x) => readmes.set(id, x.text), () => readmes.set(id, null)).then(hub);
     }, (e) => { repos.set(id, (e as Error).message); hub(); });
   }
 }
 
-const progress = (d: Download) => (d.totalBytes ? d.doneBytes / d.totalBytes : 0);
-const doing = (d: Download) => ({ queued: t`Queued`, downloading: d.rate ? t`${n(d.rate / 1e6, d.rate < 1e7 ? 1 : 0)} MB/s · about ${time(d.etaMs!)} left` : t`Starting the download`, verifying: t`Checking what is already here`, paused: t`Paused`, error: d.error ?? t`Error`, done: t`Ready` })[d.status];
-const controls = (d: Download) => `${d.status === "paused" || d.status === "error" ? button("downloadResume", d.id, t`Resume`) : button("downloadPause", d.id, t`Pause`)}${button("downloadCancel", d.id, t`Cancel`, "quiet")}`;
-const bar = (d: Download) => `<div class="bar slim"><i style="width:${(progress(d) * 100).toFixed(1)}%"></i></div>`;
+export const progress = (d: Download) => (d.totalBytes ? d.doneBytes / d.totalBytes : 0);
+export const doing = (d: Download) => ({ queued: t`Queued`, downloading: d.rate ? t`${n(d.rate / 1e6, d.rate < 1e7 ? 1 : 0)} MB/s · about ${time(d.etaMs!)} left` : t`Starting the download`, verifying: t`Checking what is already here`, paused: t`Paused`, error: d.error ?? t`Error`, done: t`Ready` })[d.status];
+export const controls = (d: Download) => `${d.status === "paused" || d.status === "error" ? button("downloadResume", d.id, t`Resume`) : button("downloadPause", d.id, t`Pause`)}${button("downloadCancel", d.id, t`Cancel`, "quiet")}`;
+export const bar = (d: Download) => `<div class="bar slim"><i style="width:${(progress(d) * 100).toFixed(1)}%"></i></div>`;
 
 /** Unfinished downloads, on the models page. */
 export function downloads(): string {
@@ -98,7 +101,7 @@ function label(c: HubChoice, all: HubChoice[]): string {
 }
 
 /** How the files alone compare with this computer's memory. */
-function fit(bytes: number, disk: boolean): { rank: number; text: string; cls: string; help: string } {
+export function fit(bytes: number, disk: boolean): { rank: number; text: string; cls: string; help: string } {
   const s = state!.system, mib = bytes / 2 ** 20, vram = Math.max(0, ...s.gpus.map((g) => g.totalMiB)), ram = s.ram.totalMiB;
   if (!ram) return { rank: 9, text: "", cls: "", help: "" };
   if (mib <= vram * 0.9) return { rank: 0, text: t`Fits in VRAM`, cls: "ok", help: t`All the weights fit in the graphics card: the fastest case.` };
@@ -108,10 +111,10 @@ function fit(bytes: number, disk: boolean): { rank: number; text: string; cls: s
 }
 
 function version(r: HubRepo, c: HubChoice, best: HubChoice | undefined, disk: boolean) {
-  const d = state!.downloads.find((x) => x.repo === r.id && x.name === c.name && x.status !== "done"), m = d ? undefined : local(r.id, c), f = fit(c.size, disk), i = r.choices.indexOf(c);
+  const d = state!.downloads.find((x) => x.repo === r.id && x.name === c.name && x.status !== "done"), m = d ? undefined : local(r.id, c), f = fit(c.size, disk), i = r.choices.indexOf(c), late = ahead.get(r.id)?.[c.name];
   const act = d ? controls(d) : m ? (state!.engine.model === m.id && state!.engine.status !== "error" ? `<span class="ok small">${t`Loaded`}</span>` : m.problem ? "" : button("hubLoad", m.id, t`Load`)) : button("hubGet", String(i), t`Download`, c === best ? "primary" : "");
   return `<div class="version"><div class="grow"><div><strong>${esc(label(c, r.choices))}</strong>${c === best && !m && !d ? ` <span class="tag" title="${t`The largest version that fits comfortably in your memory`}">${t`Recommended`}</span>` : m ? ` <span class="tag here">${t`Downloaded`}</span>` : ""}</div>
-    <div class="small clip ${d?.status === "error" ? "bad" : "dim"}" title="${esc(c.name)}">${d ? `${n(Math.floor(progress(d) * 100))}% · ${esc(doing(d))}` : `${esc(c.name.split("/").at(-1))}${c.files.length > 1 ? t` · ${c.files.length} files` : ""}`}</div>${d ? bar(d) : ""}</div>
+    <div class="small clip ${d?.status === "error" ? "bad" : "dim"}" title="${esc(c.name)}">${d ? `${n(Math.floor(progress(d) * 100))}% · ${esc(doing(d))}` : `${esc(c.name.split("/").at(-1))}${c.files.length > 1 ? t` · ${c.files.length} files` : ""}`}</div>${d ? bar(d) : ""}${late ? `<div class="small warn" title="${esc(late.join(", "))}">${t`It probably needs a newer Basalt than yours`}</div>` : ""}</div>
     <div class="fit"><div>${size(c.size)}</div><div class="small ${f.cls || "dim"}" title="${esc(f.help)}">${f.text}</div></div><div class="actions">${act}</div></div>`;
 }
 
@@ -129,7 +132,7 @@ function detail() {
   put("hubFacts", `${can.length ? `<p class="tags">${can.map((t) => `<span class="tag">${t}</span>`).join("")}</p>` : ""}<dl class="facts">${fact(t`Downloads`, big(a.downloads))}${fact(t`Likes`, big(a.likes))}${fact(t`Updated`, a.updated && ago(a.updated))}${fact(t`Parameters`, a.parameters ? (a.parameters >= 1e9 ? t`${n(a.parameters / 1e9, a.parameters < 1e10 ? 1 : 0)}B` : t`${n(a.parameters / 1e6)}M`) : null)}${fact(t`Context`, a.context ? `${n(a.context / 1024)}K` : null)}${fact(t`Architecture`, a.architecture)}${fact(t`Licence`, a.license)}</dl>`);
   put("hubNote", b && !b.detection.installed && r.choices.length ? `<div class="notice row"><span class="grow">${t`It needs ${esc(b.name)}, which is not installed.`}</span>${button("tab", "backends", t`Go to Engines`)}</div>` : "");
   put("hubLicence", a.open || !r.choices.length ? "" : `<div class="notice row"><span class="grow">${a.license ? t`Licence ${esc(a.license)}: it may set conditions, for example on commercial use. Read it before using the model.` : t`This model does not say under which licence it can be used.`}</span><a class="button" href="https://huggingface.co/${esc(open)}" target="_blank" rel="noreferrer">${t`Read`}</a></div>`);
-  const best = r.choices.findLast((c) => fit(c.size, disk).rank <= 1);
+  const best = r.choices.findLast((c) => fit(c.size, disk).rank <= 1 && !ahead.get(r.id)?.[c.name]);
   // Around the best one, plus those already here: the others wait behind a button.
   const at = Math.max(0, Math.min(r.choices.indexOf(best ?? r.choices[0]!) - 3, r.choices.length - FEW));
   const few = whole === r.id || r.choices.length <= FEW + 2 ? r.choices : r.choices.filter((c, i) => (i >= at && i < at + FEW) || local(r.id, c) || state!.downloads.some((d) => d.repo === r.id && d.name === c.name && d.status !== "done"));

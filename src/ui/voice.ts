@@ -2,6 +2,7 @@ import type { Item } from "../core/gallery.ts";
 import type { SoundInfo } from "../core/speech.ts";
 import type { Model } from "../core/types.ts";
 import { $, apply, bridge, button, call, esc, n, put, state, time, toast } from "./app.ts";
+import { starter } from "./engines.ts";
 import { chooseFolder } from "./images.ts";
 import { language, t } from "../core/i18n.ts";
 
@@ -19,7 +20,12 @@ const field = (name: string) => $<HTMLFormElement>("speak").elements.namedItem(n
 
 export function voice() {
   const s = state!, list = models(), d = s.speaking;
-  put("view", `<h2>${t`Voice`}</h2><form id="speak"><div class="form">${list.length > 1 ? `<label class="wide">${t`Model`}<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>` : ""}
+  if (!list.length) {
+    put("view", `<h2>${t`Voice`}</h2>${starter("speech")}<div class="row"><h2 class="grow" id="takesTitle"></h2></div><div id="takes"></div>`);
+    if (s.sounds.version !== loadedVersion) void reload();
+    return takes();
+  }
+  put("view", `<div class="row"><h2 class="grow">${t`Voice`}</h2>${button("sets", "speech", t`Get models`, "quiet")}</div><form id="speak"><div class="form">${list.length > 1 ? `<label class="wide">${t`Model`}<select name="model">${list.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></label>` : ""}
   <label class="wide">${t`Text`}<textarea name="text" rows="5" maxlength="5000" required></textarea><span class="dim small" id="textHint"></span></label>
   <label>${t`Voice`}<select name="voice"></select></label><label>${t`Language`}<select name="language"></select></label>
   <label>${t`Speed`}<input name="speed" type="number" min="0.5" max="2" step="0.05" required></label><label>${t`Takes`}<input name="takes" type="number" min="1" max="8" step="1" required></label>

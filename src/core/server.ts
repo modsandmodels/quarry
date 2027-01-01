@@ -1,4 +1,5 @@
 import { createReadStream, promises as fs } from "node:fs";
+import { SETS } from "./sets.ts";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -82,7 +83,9 @@ export function snapshot(q: Quarry) {
     models: q.models, notices: q.notices, downloads: q.downloads.list(), hub: { user: q.hub.user },
     agents: agents.map((a) => ({ id: a.id, name: a.name, found: q.agentsFound[a.id] ?? false, error: q.agentErrors[a.id] ?? null, ...c.agents[a.id] })), guideError: q.agentErrors.guide ?? null,
     language: language(), job: q.engines.job, installedLast: q.engines.last, checking: q.engines.checking, news: q.news.found,
-    settings: { suggestedDir: SUGGESTED, language: c.language, port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, agentGuide: c.agentGuide, mcp: c.mcp, updates: c.updates, autostart: q.autostartOn },
+    settings: { suggestedDir: SUGGESTED, language: c.language, port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, agentGuide: c.agentGuide, mcp: c.mcp, updates: c.updates, cores: c.cores, autostart: q.autostartOn },
+    cores: q.cores && { performance: q.cores.performanceCores, efficiency: q.cores.efficiencyCores },
+    sets: SETS.map((x) => ({ id: x.id, kind: x.kind, name: x.name, about: tr(x.about), engine: x.engine, license: x.license, bytes: x.files.reduce((a, f) => a + f.bytes, 0), here: q.models.some((m) => m.path.replaceAll("\\", "/").endsWith(`/${x.folder}/${x.files[0]!.path}`)) })),
     backends: q.backends.map((b) => ({
       id: b.id, name: b.name, description: tr(b.description), homepage: b.homepage, kind: b.kind, locate: b.locate, options: b.options.map((o) => ({ ...o, label: tr(o.label), ...(o.help ? { help: tr(o.help) } : {}) })),
       repo: b.repo ?? null, added: b.added ?? false, installed: q.engines.installed(b.id) && { tag: q.engines.installed(b.id)!.tag, variant: q.engines.installed(b.id)!.variant }, update: q.engines.updates[b.id] ?? null,
@@ -247,6 +250,10 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     if (route === "GET /api/logs") return { lines: q.engine.logs };
     if (route === "GET /api/hub/search") return q.hub.search(url.searchParams.get("q") ?? "", url.searchParams.get("format") ?? "gguf", url.searchParams.get("sort") ?? "downloads", url.searchParams.get("cursor"));
     if (route === "GET /api/hub/repo") return q.hub.repo(url.searchParams.get("id") ?? "");
+    if (route === "GET /api/hub/newer") {
+      const program = q.detections.basalt?.path;
+      return program ? q.hub.newer(url.searchParams.get("id") ?? "", url.searchParams.get("rev") ?? "", program) : {};
+    }
     if (route === "GET /api/hub/readme") return { text: await q.hub.readme(url.searchParams.get("id") ?? "", url.searchParams.get("rev") ?? "") };
     if (route === "GET /api/hub/avatar") {
       const a = await q.hub.avatar(url.searchParams.get("name") ?? "");
@@ -301,6 +308,14 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     if (route === "POST /api/unload") { await q.engine.unload(b.force === true); return status(q); }
     if (route === "POST /api/hub/login") { await q.hub.login(b.token); q.changed(); return { user: q.hub.user }; }
     if (route === "POST /api/hub/logout") { await q.hub.logout(); q.changed(); return {}; }
+    if (route === "POST /api/hub/sets") {
+      const dirs = q.store.config.modelDirs, dir = b.dir ?? dirs[0], set = SETS.find((x) => x.id === b.id);
+      if (!set) throw new UserError(t`Model not found.`, 404);
+      if (!dir) throw new UserError(t`Choose a folder for the models first.`, 409);
+      if (!dirs.includes(dir)) throw new UserError(t`The destination must be one of the model folders.`);
+      const files = await q.hub.wanted(set.files), [main] = files;
+      return { id: await q.downloads.add(main!.repo, main!.rev, set.name, files, dir, { id: set.id, folder: set.folder }) };
+    }
     if (route === "POST /api/hub/downloads") {
       const dirs = q.store.config.modelDirs, dir = b.dir ?? dirs[0];
       if (!dir) throw new UserError(t`Choose a folder for the models first.`, 409);
@@ -361,7 +376,7 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
       const wanted = b.agents === undefined ? {} : b.agents;
       if (!wanted || typeof wanted !== "object" || Array.isArray(wanted) || Object.entries(wanted).some(([k, v]) => !AGENTS.includes(k as any) || !v || typeof v !== "object")) throw new UserError(t`The agent options are not valid.`);
       await q.store.update((c) => {
-        for (const k of ["port", "language", "modelDirs", "idleMinutes", "agentGuide", "mcp", "updates"] as const) if (b[k] !== undefined) (c as any)[k] = b[k];
+        for (const k of ["port", "language", "modelDirs", "idleMinutes", "agentGuide", "mcp", "updates", "cores"] as const) if (b[k] !== undefined) (c as any)[k] = b[k];
         const move = (p: typeof c.pictures, to: string | null | undefined, g: Gallery<any>) => { if (to === undefined) return; if (p.dir && p.dir !== to && !p.seen.includes(p.dir)) p.seen.push(p.dir); p.dir = to === g.dir ? null : to; };
         move(c.pictures, dir, q.gallery); move(c.sounds, heardIn, q.sounds);
         for (const k of AGENTS) if (wanted[k]) c.agents[k] = { on: wanted[k].on ?? c.agents[k].on, except: wanted[k].except ?? c.agents[k].except };

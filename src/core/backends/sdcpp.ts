@@ -1,5 +1,6 @@
 import type { Backend } from "../types.ts";
 import { splitArgs } from "../util.ts";
+import { threadsFor } from "../cores.ts";
 import { EXTRA, findBinary } from "./shared.ts";
 import { t } from "../i18n.ts";
 
@@ -23,13 +24,14 @@ export const sdcpp: Backend = {
   ],
   accepts: () => false,
   detect: (p) => findBinary("sd-server", p, ["", "bin", "build/bin"], t`Install stable-diffusion.cpp, or choose the folder of sd-server.`),
-  launch({ binary, model, port, options: o }) {
+  launch({ binary, model, port, options: o, cores }) {
     const args = ["--listen-ip", "127.0.0.1", "--listen-port", String(port), "--diffusion-model", model.path];
     if (o.llm) args.push("--llm", String(o.llm));
     if (o.llmVision) args.push("--llm_vision", String(o.llmVision));
     if (o.vae) args.push("--vae", String(o.vae));
     if (o.loraDir) args.push("--lora-model-dir", String(o.loraDir));
     if (o.offload) args.push("--offload-to-cpu");
+    if (cores) args.push("--threads", String(threadsFor(cores)));
     args.push("--diffusion-fa", "--vae-tiling");
     return { command: binary, args: [...args, ...splitArgs(String(o.extraArgs))] };
   },

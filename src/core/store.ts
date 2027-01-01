@@ -3,6 +3,7 @@ import path from "node:path";
 import { AGENTS, type AgentId, type AgentSetting } from "./agents.ts";
 import { type SizeChoice, sizeProblem } from "./sizes.ts";
 import type { Installed } from "./engines.ts";
+import { CORE_CHOICES, type CoreChoice } from "./cores.ts";
 import type { Options } from "./types.ts";
 import { UserError } from "./types.ts";
 import { writeAtomic } from "./util.ts";
@@ -34,9 +35,11 @@ export interface Config {
   sounds: Folders;
   /** Offer the models to other models as tools, at /mcp. */
   mcp: boolean;
+  /** Which processor cores the engines use, where there are two kinds. */
+  cores: CoreChoice;
 }
 
-export const DEFAULTS: Config = { port: 7411, language: "auto", updates: true, modelDirs: [], backends: {}, models: [], idleMinutes: 0, agentGuide: true, pictures: { dir: null, seen: [] }, sounds: { dir: null, seen: [] }, mcp: true, agents: { opencode: { on: false, except: [] }, dsh: { on: false, except: [] }, pi: { on: false, except: [] } } };
+export const DEFAULTS: Config = { port: 7411, language: "auto", updates: true, modelDirs: [], backends: {}, models: [], idleMinutes: 0, cores: "auto", agentGuide: true, pictures: { dir: null, seen: [] }, sounds: { dir: null, seen: [] }, mcp: true, agents: { opencode: { on: false, except: [] }, dsh: { on: false, except: [] }, pi: { on: false, except: [] } } };
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
@@ -53,6 +56,7 @@ export function validateConfig(c: Config): Config {
   if (!folders(c.pictures)) fail(t`The image folder is not valid.`);
   if (!folders(c.sounds)) fail(t`The recordings folder is not valid.`);
   if (typeof c.updates !== "boolean") fail(t`The updates option is not valid.`);
+  if (!CORE_CHOICES.includes(c.cores)) fail(t`The processor option is not valid.`);
   if (typeof c.mcp !== "boolean") fail(t`The MCP option is not valid.`);
   if (typeof c.agentGuide !== "boolean") fail(t`The guide option is not valid.`);
   if (!c.agents || Object.keys(c.agents).some((k) => !AGENTS.includes(k as AgentId)) || !AGENTS.every((k) => typeof c.agents[k]?.on === "boolean" && strings(c.agents[k].except))) fail(t`The agent options are not valid.`);

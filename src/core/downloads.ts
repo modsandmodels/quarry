@@ -3,13 +3,16 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { digest, fetchVerified, present, sizeOf } from "./fetch-file.ts";
 import type { Hub, HubFile } from "./hub.ts";
+import type { SetId } from "./sets.ts";
 import { UserError } from "./types.ts";
 import { writeAtomic } from "./util.ts";
 import { decimal, t } from "./i18n.ts";
 
 type Status = "queued" | "downloading" | "verifying" | "paused" | "error" | "done";
-interface Saved { id: string; repo: string; rev: string; name: string; dir: string; files: HubFile[]; status: Status; error: string | null }
-export interface Download { id: string; repo: string; name: string; dir: string; status: Status; error: string | null; doneBytes: number; totalBytes: number; rate: number | null; etaMs: number | null }
+/** A file of another repository says which. */
+export interface WantedFile extends HubFile { repo?: string; rev?: string }
+interface Saved { id: string; repo: string; rev: string; name: string; dir: string; files: WantedFile[]; /** The ready-made set it makes up. */ set?: SetId; status: Status; error: string | null }
+export interface Download { id: string; set: SetId | null; repo: string; name: string; dir: string; status: Status; error: string | null; doneBytes: number; totalBytes: number; rate: number | null; etaMs: number | null }
 
 const SPARE = 1 << 30;
 
@@ -26,9 +29,9 @@ export class Downloads {
   private readonly file: string;
   private readonly hub: Hub;
   private readonly changed: () => void;
-  private readonly finished: () => Promise<unknown>;
+  private readonly finished: (d: { set?: SetId; dir: string }) => Promise<unknown>;
 
-  constructor(home: string, hub: Hub, changed: () => void, finished: () => Promise<unknown>) { this.file = path.join(home, "downloads.json"); this.hub = hub; this.changed = changed; this.finished = finished; }
+  constructor(home: string, hub: Hub, changed: () => void, finished: (d: { set?: SetId; dir: string }) => Promise<unknown>) { this.file = path.join(home, "downloads.json"); this.hub = hub; this.changed = changed; this.finished = finished; }
 
   /** Take up what was left unfinished. */
   async start(): Promise<void> {
@@ -42,12 +45,12 @@ export class Downloads {
     return this.items.map((i) => {
       const total = i.files.reduce((a, f) => a + f.size, 0), done = this.done.get(i.id) ?? 0, on = i.status === "downloading" && this.active?.id === i.id;
       const a = this.samples[0], b = this.samples.at(-1), rate = on && a && b && b.at - a.at >= 2000 ? ((b.bytes - a.bytes) / (b.at - a.at)) * 1000 : null;
-      return { id: i.id, repo: i.repo, name: i.name, dir: i.dir, status: i.status, error: i.error, doneBytes: done, totalBytes: total, rate, etaMs: rate ? Math.round(((total - done) / rate) * 1000) : null };
+      return { id: i.id, set: i.set ?? null, repo: i.repo, name: i.name, dir: i.dir, status: i.status, error: i.error, doneBytes: done, totalBytes: total, rate, etaMs: rate ? Math.round(((total - done) / rate) * 1000) : null };
     });
   }
 
-  async add(repo: string, rev: string, name: string, files: HubFile[], root: string): Promise<string> {
-    const dir = path.join(root, repo.split("/")[1]!), item: Saved = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, repo, rev, name, dir, files, status: "queued", error: null };
+  async add(repo: string, rev: string, name: string, files: WantedFile[], root: string, set?: { id: SetId; folder: string }): Promise<string> {
+    const dir = path.join(root, set?.folder ?? repo.split("/")[1]!), item: Saved = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, repo, rev, name, dir, files, ...(set ? { set: set.id } : {}), status: "queued", error: null };
     // Names come from a public site: none may leave the folder or hide in it.
     for (const f of files) if (!f.path.split("/").every((p) => p && !p.startsWith(".") && !/[\\:*?"<>|\0-\x1f]/.test(p))) throw new UserError(t`Invalid file name: ${f.path}`);
     const mine = new Set(files.map((f) => this.target(item, f)));
@@ -105,7 +108,7 @@ export class Downloads {
       clearInterval(tick);
       this.active = null;
       await this.save().catch(() => {});
-      if (i.status === "done") await this.finished().catch(() => {});
+      if (i.status === "done") await this.finished(i).catch((e) => { i.status = "error"; i.error = (e as Error).message; });
       this.pump();
     });
     this.active = { id: i.id, abort, work };
@@ -125,7 +128,7 @@ export class Downloads {
   private async run(i: Saved, signal: AbortSignal): Promise<void> {
     await this.space(i);
     let before = 0;
-    const ready: HubFile[] = [];
+    const ready: WantedFile[] = [];
     for (const f of i.files) {
       const target = this.target(i, f), at = (n: number) => this.done.set(i.id, before + n);
       if (await present(target)) {
@@ -141,9 +144,9 @@ export class Downloads {
     for (const f of ready) await fs.rename(this.part(i, f), this.target(i, f));
   }
 
-  private async fetch(i: Saved, f: HubFile, signal: AbortSignal, at: (n: number) => void): Promise<void> {
+  private async fetch(i: Saved, f: WantedFile, signal: AbortSignal, at: (n: number) => void): Promise<void> {
     await fetchVerified({
-      url: this.hub.fileUrl(i.repo, i.rev, f.path), headers: this.hub.headers(), site: "Hugging Face", refused: (status) => this.hub.explain(status, i.repo),
+      url: this.hub.fileUrl(f.repo ?? i.repo, f.rev ?? i.rev, f.path), headers: this.hub.headers(), site: "Hugging Face", refused: (status) => this.hub.explain(status, f.repo ?? i.repo),
       part: this.part(i, f), size: f.size, sha256: f.sha256, name: path.basename(f.path), signal, at, stallMs: this.stallMs, retryMs: this.retryMs,
       checking: (on) => { i.status = on ? "verifying" : "downloading"; this.changed(); },
     });

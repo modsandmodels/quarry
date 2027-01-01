@@ -10,6 +10,7 @@ import { fetchVerified, present } from "./fetch-file.ts";
 import { type Commit, GitHub, type Release, repoOf } from "./github.ts";
 import { decimal, t } from "./i18n.ts";
 import { type Accel, type Asset, type Hardware, type Package, packagesFor, rankOf } from "./packages.ts";
+import { newer } from "./news.ts";
 import type { Quarry } from "./quarry.ts";
 import { type Backend, UserError } from "./types.ts";
 import { contained, unpack } from "./unpack.ts";
@@ -17,7 +18,7 @@ import { configHome, isExecutable, isWindows, run, which } from "./util.ts";
 
 /** What Quarry itself put in place, as opposed to an engine the user installed and pointed at. */
 export interface Installed { repo: string; tag: string; at: string; variant: string; kind: Accel; dir: string; /** Built here from the sources, at this commit. */ commit?: string }
-export interface Job { id: string; tag: string; phase: "download" | "check" | "unpack" | "source" | "build"; doneBytes: number; totalBytes: number; rate: number | null; etaMs: number | null; since: number }
+export interface Job { id: string; tag: string; phase: "download" | "check" | "unpack" | "python" | "source" | "build"; doneBytes: number; totalBytes: number; rate: number | null; etaMs: number | null; since: number }
 export interface Offer extends Omit<Release, "assets"> { packages: Omit<Package, "url" | "sha256" | "extra">[] }
 export interface Offers {
   repo: string; url: string; installed: Omit<Installed, "dir"> | null;
@@ -27,13 +28,19 @@ export interface Offers {
   best: { tag: string; package: string } | null;
   /** Building from the sources, for projects that publish nothing for this computer: the latest changes, and what is missing to do it. */
   source: { commits: Commit[]; missing: string[]; with: string } | null;
+  /** What else has to be downloaded for it to work. */
+  extras: { name: string; size: number; license: string | null }[];
 }
+/** Something an engine needs that its package leaves out. `folder` is where it goes under "tools". */
+interface Extra extends Asset { title: string; site: string; folder: string; license: string | null }
 
 const DAY = 24 * 3600_000, SPARE = 1 << 30;
 /** Put in every folder made here. Without it a folder is somebody else's, and is never deleted. */
 const MARK = ".quarry-engine";
+/** What NVIDIA publishes for each system. Quarry downloads it from NVIDIA only when the computer has none. */
+const CUBLAS = { name: "cuBLAS 13", license: "https://docs.nvidia.com/cuda/eula/index.html", release: (hw: Hardware) => (hw.os === "windows" && hw.arch === "arm64" ? "13.5.0" : "13.0.2"), file: isWindows ? "cublas64_13.dll" : "libcublas.so.13" };
 /** Folders of ours beside the engines, and two words that have an address of their own in the API. */
-const TAKEN = ["downloads", "sources", "check", "cancel"];
+const TAKEN = ["downloads", "sources", "tools", "check", "cancel"];
 const inside = (dir: string, root: string) => path.resolve(dir).startsWith(path.resolve(root) + path.sep);
 
 /** Engines from GitHub: installed, updated and removed by Quarry. One at a time, each in a folder of its own. */
@@ -46,6 +53,8 @@ export class Engines {
   checking = false;
   /** How long a new engine may take to say its version. */
   patienceMs = 30_000;
+  /** Where NVIDIA publishes its libraries. */
+  redist = "https://developer.download.nvidia.com/compute/cuda/redist";
   /** Where they are kept. */
   readonly root: string;
   private readonly q: Quarry;
@@ -110,6 +119,7 @@ export class Engines {
     const { dir: _, ...shown } = mine ?? { dir: "" };
     return {
       repo: b.repo, url: `https://github.com/${b.repo}`, installed: mine && shown as Omit<Installed, "dir">, source, best: best && { tag: best.release.tag, package: best.pack.name },
+      extras: (await this.extras(b).catch(() => [])).map(({ title, size, license }) => ({ name: title, size, license })),
       releases: releases.map(({ assets: _a, packages, ...r }) => ({ ...r, packages: packages.map(({ url: _u, sha256: _s, extra, ...p }) => ({ ...p, size: p.size + (extra?.size ?? 0) })) })),
     };
   }
@@ -123,9 +133,14 @@ export class Engines {
     try {
       for (const b of this.q.backends) {
         const mine = this.installed(b.id);
-        if (!b.repo || !mine) continue;
+        if (!b.repo) continue;
         try {
-          if (mine.commit) {
+          if (!mine) { // a copy of the user's: only said, never replaced, and only where the numbers can be compared
+            const d = this.q.detections[b.id], own = /^v?(\d+\.\d+\.\d+)$/.exec(d?.installed ? d.version ?? "" : "")?.[1];
+            if (!own) continue;
+            const { best } = await this.read(b as Backend & { repo: string }, true);
+            if (best && newer(best.release.tag, own)) found[b.id] = { tag: best.release.tag, at: best.release.at };
+          } else if (mine.commit) {
             const c = (await this.github.commits(b.repo, (await this.github.repo(b.repo)).branch, true))[0];
             if (c && c.sha !== mine.commit) found[b.id] = { tag: c.sha.slice(0, 7), at: c.at };
           } else {
@@ -159,8 +174,9 @@ export class Engines {
       } else {
         const release = want.tag === undefined ? best!.release : releases.find((r) => r.tag === want.tag), pack = want.package === undefined ? (want.tag === undefined ? best!.pack : releases.find((r) => r.tag === want.tag)?.packages[0]) : releases.find((r) => r.tag === release?.tag)?.packages.find((p) => p.name === want.package);
         if (!release || !pack) throw new UserError(t`This version is not in the repository.`, 404);
-        await this.space((pack.size + (pack.extra?.size ?? 0)) * 4);
-        go = () => this.fetch(b, release, pack, abort.signal);
+        const extras = await this.extras(b);
+        await this.space((pack.size + (pack.extra?.size ?? 0) + extras.reduce((a, x) => a + x.size, 0)) * 4);
+        go = () => this.fetch(b, release, pack, extras, abort.signal);
       }
     } catch (e) { this.job = null; this.q.changed(); throw e; }
     await this.line; // a clean-up still going would not know of the folder about to be made
@@ -188,8 +204,8 @@ export class Engines {
     if (need + SPARE > free) throw new UserError(t`Not enough space: ${decimal((need + SPARE) / 2 ** 30)} GiB are needed and the disk has ${decimal(free / 2 ** 30)} left.`, 507);
   }
 
-  private async fetch(b: Backend & { repo: string }, r: Release, p: Package, signal: AbortSignal): Promise<Installed> {
-    const parts = [p as Asset, ...(p.extra ? [p.extra] : [])], total = parts.reduce((a, x) => a + x.size, 0), tmp = path.join(this.root, "downloads");
+  private async fetch(b: Backend & { repo: string }, r: Release, p: Package, extras: Extra[], signal: AbortSignal): Promise<Installed> {
+    const parts: (Asset & { site?: string })[] = [p, ...(p.extra ? [p.extra] : []), ...extras], own = parts.length - extras.length, total = parts.reduce((a, x) => a + x.size, 0), tmp = path.join(this.root, "downloads");
     this.samples = [];
     this.set({ tag: r.tag, phase: "download", totalBytes: total });
     let before = 0, bytes = 0;
@@ -204,7 +220,7 @@ export class Engines {
       for (const x of parts) {
         const part = path.join(tmp, `${x.sha256?.slice(0, 40) ?? createHash("sha256").update(x.url).digest("hex").slice(0, 40)}.part`);
         if (!x.sha256) await fs.rm(part, { force: true }); // nothing tells whether what is there is this very file
-        await fetchVerified({ url: x.url, headers: { "user-agent": "quarry" }, site: "GitHub", refused: (s) => this.github.explain(s), part, size: x.size, sha256: x.sha256, name: x.name, signal, at: (n) => { bytes = before + n; } });
+        await fetchVerified({ url: x.url, headers: { "user-agent": "quarry" }, site: x.site ?? "GitHub", refused: (s) => (x.site ? new UserError(t`${x.site} answered with an error (${s}).`, 502) : this.github.explain(s)), part, size: x.size, sha256: x.sha256, name: x.name, signal, at: (n) => { bytes = before + n; } });
         files.push(part);
         before += x.size;
       }
@@ -215,10 +231,10 @@ export class Engines {
     const program = await this.program(top, b.program!);
     if (!program) throw new UserError(t`${p.name} does not contain ${b.program}.`, 422);
     const dir = path.dirname(program);
-    if (files[1]) {
+    if (p.extra) {
       // Shared libraries go beside the program, where it looks for them.
       const apart = path.join(top, ".libraries");
-      await unpack(files[1], p.extra!.name, apart, signal);
+      await unpack(files[1]!, p.extra.name, apart, signal);
       for (const e of await fs.readdir(apart, { recursive: true, withFileTypes: true }))
         if (e.isSymbolicLink()) { // what it points at ends up beside it
           const to = path.basename(await fs.readlink(path.join(e.parentPath, e.name)));
@@ -228,8 +244,98 @@ export class Engines {
       await contained(top);
     }
     await this.starts(program, signal);
+    for (const [i, x] of extras.entries()) await this.tool(x, files[own + i]!, signal);
+    if (b.needs?.uv) await this.python(top, program, signal);
     for (const f of files) await fs.rm(f, { force: true });
     return { repo: b.repo, tag: r.tag, at: r.at, variant: p.variant, kind: p.kind, dir };
+  }
+
+  /** Beside the engines: programs and libraries that several versions share. */
+  private get shared(): string { return path.join(this.root, "tools"); }
+
+  /** The folder with the libraries Quarry downloaded, when it did. */
+  async libraries(): Promise<string | undefined> {
+    const dir = path.join(this.shared, "cublas");
+    return await present(path.join(dir, CUBLAS.file)) ? dir : undefined;
+  }
+
+  /** uv, from the user or ours. */
+  async uv(): Promise<string | null> {
+    const own = path.join(this.shared, "uv", exe("uv"));
+    return await which("uv") ?? (await isExecutable(own) ? own : null);
+  }
+
+  /** Whether the system itself finds cuBLAS. */
+  async hasCublas(): Promise<boolean> {
+    if (await this.libraries()) return true;
+    const dirs = ((isWindows ? process.env.PATH : process.env.LD_LIBRARY_PATH) ?? "").split(path.delimiter).filter(Boolean);
+    for (const d of dirs) if (await present(path.join(d, CUBLAS.file))) return true;
+    return !isWindows && /libcublas\.so\.13\b/.test(await run("ldconfig", ["-p"]) ?? await run("/sbin/ldconfig", ["-p"]) ?? "");
+  }
+
+  /** What is missing on this computer for an engine to work. */
+  private async extras(b: Backend): Promise<Extra[]> {
+    const out: Extra[] = [], hw = await this.hardware();
+    if (b.needs?.uv && !await this.uv()) {
+      const want = `uv-${hw.arch === "arm64" ? "aarch64" : "x86_64"}-${hw.os === "windows" ? "pc-windows-msvc.zip" : hw.os === "macos" ? "apple-darwin.tar.gz" : "unknown-linux-gnu.tar.gz"}`;
+      const a = (await this.github.releases("astral-sh/uv")).filter((r) => !r.trial).flatMap((r) => r.assets).find((x) => x.name === want);
+      if (!a) throw new UserError(t`${b.name} needs uv, which publishes nothing for this computer.`, 424);
+      out.push({ ...a, title: "uv", site: "GitHub", folder: "uv", license: null });
+    }
+    if (b.needs?.cublas && hw.os !== "macos" && !await this.hasCublas()) {
+      const all: any = await fetch(`${this.redist}/redistrib_${CUBLAS.release(hw)}.json`, { signal: AbortSignal.timeout(15_000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const x = all?.libcublas?.[`${hw.os}-${hw.arch === "arm64" ? (hw.os === "linux" ? "sbsa" : "arm64") : "x86_64"}`], size = Number(x?.size);
+      if (typeof x?.relative_path !== "string" || !/^[\w./-]+$/.test(x.relative_path) || x.relative_path.includes("..") || !/^[0-9a-f]{64}$/.test(x.sha256) || !Number.isSafeInteger(size)) throw new UserError(t`NVIDIA's site is not answering as expected: ${CUBLAS.name} is needed and could not be found.`, 502);
+      out.push({ name: path.posix.basename(x.relative_path), url: `${this.redist}/${x.relative_path}`, size, sha256: x.sha256, title: CUBLAS.name, site: "NVIDIA", folder: "cublas", license: CUBLAS.license });
+    }
+    return out;
+  }
+
+  /** Keep the files of an extra that matter: the program, or the libraries with their links. */
+  private async tool(x: Extra, file: string, signal: AbortSignal): Promise<void> {
+    this.set({ phase: "unpack" });
+    const apart = path.join(this.shared, `.new-${x.folder}`), made = path.join(apart, "ready"), dir = path.join(this.shared, x.folder);
+    await fs.rm(apart, { recursive: true, force: true });
+    try {
+      await fs.mkdir(made, { recursive: true });
+      await unpack(file, x.name, path.join(apart, "all"), signal);
+      const mine = x.folder === "uv" ? (n: string) => n === exe("uv") : isWindows ? (n: string) => /^cublas(Lt)?64_13\.dll$/i.test(n) : (n: string) => /^libcublas(Lt)?\.so\./.test(n);
+      for (const e of await fs.readdir(path.join(apart, "all"), { recursive: true, withFileTypes: true }))
+        if ((e.isFile() || e.isSymbolicLink()) && (mine(e.name) || /^LICENSE/i.test(e.name))) await fs.rename(path.join(e.parentPath, e.name), path.join(made, e.name));
+      if (!await present(path.join(made, x.folder === "uv" ? exe("uv") : CUBLAS.file))) throw new UserError(t`${x.name} does not contain ${x.title}.`, 422);
+      await fs.rm(dir, { recursive: true, force: true });
+      await fs.rename(made, dir);
+    } finally { await fs.rm(apart, { recursive: true, force: true }).catch(() => {}); }
+  }
+
+  /** The folder above a program that says which Python packages it needs. */
+  private async project(program: string): Promise<string | null> {
+    for (const d of [path.dirname(program), path.dirname(path.dirname(program))]) if (await present(path.join(d, "uv.lock"))) return d;
+    return null;
+  }
+
+  /** The engine's own Python environment, with the exact versions its makers chose. uv brings Python too where there is none. */
+  private async python(top: string, program: string, signal: AbortSignal): Promise<void> {
+    const dir = await this.project(program), uv = await this.uv();
+    if (!dir || !path.resolve(dir).startsWith(path.resolve(top))) return;
+    if (!uv) throw new UserError(t`uv was not found.`, 424);
+    this.set({ phase: "python" });
+    let said = "";
+    const code = await new Promise<number | string | null>((resolve) => {
+      const p = spawn(uv, ["sync", "--frozen", "--no-progress"], { cwd: dir, env: { ...process.env, VIRTUAL_ENV: "", UV_PROJECT_ENVIRONMENT: ".venv" }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal, killSignal: "SIGKILL" });
+      for (const s of [p.stdout, p.stderr]) s.on("data", (d) => { said = (said + d).slice(-4000); });
+      p.once("error", (e) => resolve(e.message)); p.once("close", resolve);
+    });
+    signal.throwIfAborted();
+    for (const l of said.split("\n")) if (l.trim()) this.q.engine.log(`[uv] ${l}`);
+    if (code !== 0) throw new UserError(t`The Python environment could not be made: ${said.trim().split("\n").at(-1)?.slice(0, 300) || String(code)}`, 422);
+  }
+
+  /** Why a copy that Quarry installed cannot work, as those made before it knew what else they need. */
+  async incomplete(b: Backend, program: string): Promise<boolean> {
+    if (!b.needs?.uv || !this.installed(b.id)) return false;
+    const dir = await this.project(program);
+    return dir !== null && !await present(path.join(dir, ".venv"));
   }
 
   /** A new folder every time: the one in use is never written to. */
@@ -373,7 +479,7 @@ export class Engines {
   private sweep(): Promise<void> {
     return this.alone(async () => {
       if (this.q.store.warning) return; // the settings were lost: what is installed is not known
-      const apart = new Set(["downloads", "sources"]), parts = path.join(this.root, "downloads");
+      const apart = new Set(["downloads", "sources", "tools"]), parts = path.join(this.root, "downloads");
       for (const f of await fs.readdir(parts).catch(() => [] as string[])) { const s = await fs.lstat(path.join(parts, f)).catch(() => null); if (s?.isFile() && f.endsWith(".part") && Date.now() - s.mtimeMs > 7 * DAY) await fs.rm(path.join(parts, f), { force: true }); }
       const folders = async (dir: string) => (await fs.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name)); // links are not followed
       for (const id of await folders(this.root)) {

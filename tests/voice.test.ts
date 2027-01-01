@@ -7,12 +7,12 @@ import { readWav, seconds, stretch, writeWav } from "../src/core/wav.ts";
 import { skipped } from "../src/core/speech.ts";
 import { SAMPLE, spoken } from "../src/core/voices.ts";
 import { audioGguf, studio, until } from "./helpers.ts";
+import { fake, putStandIn } from "./stand-in.ts";
 
-const skip = process.platform === "win32"; // the stand-in is a script, which Windows cannot start directly
 export async function voices(t: TestContext, how: object = {}, aligner = true, family = "ming3_tts") {
   const s = await studio(t, { testo: {} }), bin = path.join(s.home, "audio"), dir = path.join(s.home, "voci");
-  await fs.mkdir(bin); await fs.mkdir(dir);
-  await fs.writeFile(path.join(bin, "audiocpp_server"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(import.meta.dirname, "fake-audio.mjs")}" "$@"\n`, { mode: 0o755 });
+  await fs.mkdir(dir);
+  await putStandIn(bin, "audiocpp_server", fake("fake-audio.mjs"));
   await fs.writeFile(path.join(dir, "ming.gguf"), audioGguf(family));
   await fs.writeFile(path.join(dir, "ming.gguf.how"), JSON.stringify(how));
   await fs.writeFile(path.join(dir, "altro.gguf"), audioGguf("kokoro_tts"));
@@ -55,7 +55,7 @@ test("voce: si riconosce da sola, i file audio che Quarry non sa usare restano f
   assert.match(s.q.models.find((x) => x.id === id)!.problem!, /kokoro_tts/);
 });
 
-test("voce: versioni con semi in fila, tempi delle parole, dettagli accanto, ascolto a pezzi", { skip }, async (t) => {
+test("voce: versioni con semi in fila, tempi delle parole, dettagli accanto, ascolto a pezzi", async (t) => {
   const s = await voices(t), r = await s.speak({ voice: "narrator", seed: 5, speed: 1.1, takes: 2 });
   assert.equal(r.status, 200, r.text);
   assert.deepEqual([r.json.names.length, r.json.error, r.json.note], [2, null, null]);
@@ -77,7 +77,7 @@ test("voce: versioni con semi in fila, tempi delle parole, dettagli accanto, asc
   assert.equal((await s.call("/api/sounds")).json.items.length, 1);
 });
 
-test("voce creata da una descrizione: stesso seme all'anteprima e al salvataggio, poi riusata sempre uguale", { skip }, async (t) => {
+test("voce creata da una descrizione: stesso seme all'anteprima e al salvataggio, poi riusata sempre uguale", async (t) => {
   const s = await voices(t), description = "A calm man with a dry voice.";
   const heard = await fetch(`${s.base}/api/voices/preview`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ description }) }), seed = Number(heard.headers.get("x-seed")), wav = Buffer.from(await heard.arrayBuffer());
   assert.deepEqual((await s.call("/api/state")).json.voices, []);
@@ -99,7 +99,7 @@ test("indicazioni di recitazione: mai lette, il resto del testo non cambia", () 
   assert.equal(spoken("[only this]"), "");
 });
 
-test("voce che recita: indicazioni solo a chi le capisce, stesso ritmo con ogni modello", { skip }, async (t) => {
+test("voce che recita: indicazioni solo a chi le capisce, stesso ritmo con ogni modello", async (t) => {
   const s = await voices(t, {}, true, "fish_drama3"), text = "[nervous] one two [whispering] three", m = (await s.call("/api/state")).json.models[0];
   assert.deepEqual([m.speech.cues, m.speech.languages.includes("it")], [true, true]);
   assert.deepEqual(m.speech.builtin.map((v: any) => v.name), ["Presentatrice di quiz", "Narratore", "Naturalista", "Narratrice"]);
@@ -121,7 +121,7 @@ test("voce che recita: indicazioni solo a chi le capisce, stesso ritmo con ogni 
   assert.ok(v.id);
 });
 
-test("voce: richieste sbagliate, motore che fallisce o muore, senza allineatore", { skip }, async (t) => {
+test("voce: richieste sbagliate, motore che fallisce o muore, senza allineatore", async (t) => {
   const s = await voices(t);
   for (const bad of [{ text: " " }, { text: "a".repeat(5001) }, { voice: "nessuna" }, { language: "it" }, { speed: 3 }, { speed: "1" }, { takes: 0 }, { takes: 9 }, { seed: -1 }, { seed: 1.5 }, { model: "testo" }, { model: "x" }, { dir: "/non/esiste" }])
     assert.ok([400, 404].includes((await s.speak(bad)).status), JSON.stringify(bad));
@@ -137,7 +137,7 @@ test("voce: richieste sbagliate, motore che fallisce o muore, senza allineatore"
   assert.equal((await n.call("/api/sounds")).json.items[0].info.words, undefined);
 });
 
-test("voce: una alla volta, annullare butta la versione in corso, OpenAI restituisce il WAV senza tenerlo", { skip }, async (t) => {
+test("voce: una alla volta, annullare butta la versione in corso, OpenAI restituisce il WAV senza tenerlo", async (t) => {
   const s = await voices(t, { ms: 250 }), first = s.speak({ takes: 8 });
   await until(() => s.q.speaker.current);
   assert.equal((await s.speak()).status, 409);
@@ -152,7 +152,7 @@ test("voce: una alla volta, annullare butta la versione in corso, OpenAI restitu
   assert.equal((await s.call("/api/sounds")).json.items.length, 1);
 });
 
-test("voce annullata mentre aspetta: il modello che sta rispondendo resta carico", { skip }, async (t) => {
+test("voce annullata mentre aspetta: il modello che sta rispondendo resta carico", async (t) => {
   const s = await voices(t);
   await fs.writeFile(path.join(s.dir, "testo.fake"), JSON.stringify({ replyMs: 600 }));
   await s.call("/api/load", { model: "testo" });
