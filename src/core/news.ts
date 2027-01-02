@@ -54,12 +54,13 @@ export class Newspaper {
     if (this.abort) return;
     if (this.update && this.update.version !== this.found?.version) this.update = null;
     const keep = this.asset()?.name;
-    await this.sweep((f) => f === keep);
+    await this.sweep((f) => f === keep, 0);
   }
 
   /** Throw away what updates left behind. At the start, a half-finished file of a newer version is kept: it goes on from there. */
-  async sweep(keep = (f: string) => newer(/^Quarry-([\d.]+)-/.exec(f)?.[1] ?? "", VERSION)): Promise<void> {
-    for (const f of await fs.readdir(this.dir).catch(() => [])) if (!keep(f)) await fs.rm(path.join(this.dir, f), { recursive: true, force: true }).catch(() => {});
+  async sweep(keep = (f: string) => newer(/^Quarry-([\d.]+)-/.exec(f)?.[1] ?? "", VERSION), maxRetries = 8): Promise<void> {
+    // The installer that has just opened this version is still closing: Windows does not let go of its file at once.
+    for (const f of await fs.readdir(this.dir).catch(() => [])) if (!keep(f)) await fs.rm(path.join(this.dir, f), { recursive: true, force: true, maxRetries, retryDelay: 500 }).catch(() => {});
   }
 
   /** Only a file with a SHA-256 to check it against is ever run. */

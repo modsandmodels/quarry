@@ -64,9 +64,14 @@ if ((await state()).version !== OLD) throw new Error("it restarted by itself");
 await call("/api/update/restart", {});
 await wait("the new version is running", (s) => s.version === NEW);
 await call("/api/update/check", {});
-await wait("with nothing more to update, and no files left over", (s) => s.news === null && s.update === null);
-const left = await fs.readdir(path.join(home, "update")).catch(() => []);
-if (left.length) throw new Error(`left over: ${left}`);
+await wait("with nothing more to update", (s) => s.news === null && s.update === null);
+for (let n = 0; ; n++) {
+  const left = await fs.readdir(path.join(home, "update")).catch(() => []);
+  if (!left.length) break;
+  if (n > 25) throw new Error(`left over: ${left}`);
+  await sleep(1000);
+}
+console.log("and no files left over");
 if (windows) execFileSync("taskkill", ["/IM", "Quarry.exe", "/F"]);
 else for (const pid of await fs.readdir("/proc")) if (/^\d+$/.test(pid) && (await fs.readFile(`/proc/${pid}/environ`, "utf8").catch(() => "")).includes(`QUARRY_HOME=${home}`)) process.kill(Number(pid), "SIGTERM");
 process.exit(0);
