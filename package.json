@@ -1,7 +1,7 @@
 {
   "name": "quarry",
   "productName": "Quarry",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Run and switch local AI models from one small desktop app. Written with AI, shaped by daily use.",
   "license": "MIT",
   "repository": "modsandmodels/quarry",

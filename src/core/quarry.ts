@@ -99,7 +99,7 @@ export class Quarry {
     this.hub = new Hub(home);
     this.downloads = new Downloads(home, this.hub, () => this.changed(), async (d) => { if (d.set) await this.addSet(d.set, d.dir); await this.refresh().catch(() => {}); });
     this.engines = new Engines(this);
-    this.news = new Newspaper(this.engines.github);
+    this.news = new Newspaper(this.engines.github, home, () => this.changed());
     this.loadsFile = path.join(home, "loads.json");
     this.engine = new Engine({
       ...engineOptions, pidFile: path.join(home, "engine.json"), onChange: () => { this.engineChanges++; this.changed(); },
@@ -126,11 +126,12 @@ export class Quarry {
     } finally { this.markReady(); }
     await this.downloads.start();
     this.engines.start();
+    void this.news.sweep();
     void readCores().then((c) => { if (c) { this.cores = c; this.changed(); } }, () => {});
     this.timer = setInterval(() => void this.tick(), POLL_MS);
   }
 
-  async close(): Promise<void> { clearInterval(this.timer); const drawing = Promise.all([this.studio.close(), this.speaker.close()]); await Promise.all([this.engine.close(), this.downloads.close(), this.engines.close()]); await drawing; }
+  async close(): Promise<void> { clearInterval(this.timer); const drawing = Promise.all([this.studio.close(), this.speaker.close()]); await Promise.all([this.engine.close(), this.downloads.close(), this.engines.close(), this.news.close()]); await drawing; }
 
   private async tick(): Promise<void> {
     const idle = this.store.config.idleMinutes, e = this.engine;

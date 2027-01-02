@@ -82,7 +82,7 @@ export function snapshot(q: Quarry) {
     speaking: q.speaker.current, spoken: q.speaker.last, sounds: { version: q.speaker.version, dir: q.sounds.target, usual: q.sounds.dir, trash: q.sounds.trash !== null }, voices: q.voices.list,
     models: q.models, notices: q.notices, downloads: q.downloads.list(), hub: { user: q.hub.user },
     agents: agents.map((a) => ({ id: a.id, name: a.name, found: q.agentsFound[a.id] ?? false, error: q.agentErrors[a.id] ?? null, ...c.agents[a.id] })), guideError: q.agentErrors.guide ?? null,
-    language: language(), job: q.engines.job, installedLast: q.engines.last, checking: q.engines.checking, news: q.news.found,
+    language: language(), job: q.engines.job, installedLast: q.engines.last, checking: q.engines.checking, news: q.news.found && { ...q.news.found, possible: q.news.possible }, update: q.news.update,
     settings: { suggestedDir: SUGGESTED, language: c.language, port: c.port, modelDirs: c.modelDirs, idleMinutes: c.idleMinutes, agentGuide: c.agentGuide, mcp: c.mcp, updates: c.updates, cores: c.cores, autostart: q.autostartOn },
     cores: q.cores && { performance: q.cores.performanceCores, efficiency: q.cores.efficiencyCores },
     sets: SETS.map((x) => ({ id: x.id, kind: x.kind, name: x.name, about: tr(x.about), engine: x.engine, license: x.license, bytes: x.files.reduce((a, f) => a + f.bytes, 0), here: q.models.some((m) => m.path.replaceAll("\\", "/").endsWith(`/${x.folder}/${x.files[0]!.path}`)) })),
@@ -333,6 +333,14 @@ export function createServer(q: Quarry, { uiDir, waitNoticeMs = 4000 }: ServerOp
     const engine = /^\/api\/engines\/([^/]+)$/.exec(url.pathname)?.[1];
     if (engine && req.method === "POST") { await q.engines.install(decodeURIComponent(engine), b); return snapshot(q); }
     if (engine && req.method === "DELETE") { await q.engines.remove(decodeURIComponent(engine)); return snapshot(q); }
+    if (route === "POST /api/update") { q.news.install(); return {}; }
+    if (route === "POST /api/update/check") { await q.news.check(); q.changed(); return snapshot(q); }
+    if (route === "POST /api/update/cancel") { q.news.cancel(); return {}; }
+    if (route === "POST /api/update/restart") {
+      if (b.force !== true && (q.engine.state.inFlight || q.studio.current || q.speaker.current)) throw new UserError(t`Quarry is at work. Restarting would stop it.`, 409);
+      q.news.restart();
+      return {};
+    }
     if (route === "POST /api/draw") return { id: q.studio.start(b, b.dir == null ? undefined : await usableDir(b.dir), b.edit == null ? undefined : { ...await q.gallery.source(b.edit), fast: b.fast === true }) };
     if (route === "POST /api/draw/cancel") { q.studio.cancel(); return {}; }
     if (route === "POST /api/pictures/delete") {

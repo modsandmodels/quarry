@@ -147,6 +147,8 @@ curl -s -X DELETE ${api}/api/engines/ID -H 'Content-Type: application/json' -d '
 
 \`{"tag","package"}\` picks a version, \`{"source":"SHA"}\` builds that commit from the sources. Follow \`job\` in the state until it is null, then read \`installedLast.error\`. The model in use keeps running on the old copy until it is loaded again.
 
+Quarry itself: \`news\` in the state is a newer version, if any. Tell the user, who updates it from the sidebar with one click and a restart. Do neither on your own.
+
 An engine can also be described with a JSON file in the \`backends\` folder beside \`config.json\`; refresh afterwards. Problems show up in \`notices\`.
 
 ${backends.filter((b) => b.added && b.repo).map((b) => `### \`${b.id}\`\n\nAdded by the user from GitHub: its options are in the state.\n`).join("\n")}

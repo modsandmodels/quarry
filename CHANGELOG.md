@@ -2,6 +2,18 @@
 
 Versions follow [semantic versioning](https://semver.org): the first number changes when the API, the settings or a backend manifest stop working as before.
 
+## 1.14.0 - 2027-01-02
+
+**Quarry updates itself, when you say so**
+
+- When a new version is out, the sidebar says so. Nothing is downloaded by itself.
+- **Update** downloads it, checks it against the SHA-256 that GitHub publishes and puts it in place, without opening a browser. You can go on working.
+- **Click here to restart** closes Quarry and opens the new version. If a model is answering, it asks first.
+- **Settings** has a button to look for a new version now.
+- It works for the Windows installer and the Linux AppImage. The unpacked archives, and copies in a folder that only an administrator can change, still lead to the download page.
+
+This version has to be installed by hand, one last time.
+
 ## 1.13.0 - 2027-01-01
 
 **Images and voice, on Windows as on Linux**

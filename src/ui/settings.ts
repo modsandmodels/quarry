@@ -20,7 +20,7 @@ export function settings() {
   ${row(t`Unload the model when idle`, t`Frees VRAM and RAM. The next message loads it again.`, `<select id="idle" data-set="idleMinutes" style="width:auto">${idle}</select>`, null, "idle")}</div>
   ${s.cores ? `<div class="list" style="border-top:0">${row(t`Processor cores`, t`This processor has ${n(s.cores.performance)} fast cores (P) and ${n(s.cores.efficiency)} efficient ones (E). Applies from the next load.`, `<select id="cores" data-set="cores" style="width:auto">${([["auto", t`The engine decides`], ["performance", t`P cores only`], ["all", t`P and E cores`]] as const).map(([k, name]) => `<option value="${k}" ${k === c.cores ? "selected" : ""}>${name}</option>`).join("")}</select>`, null, "cores")}</div>` : ""}
   <div class="list" style="border-top:0">${row(t`Look for updates`, t`Once a day, for Quarry and for the engines it installed. It only reads GitHub: nothing about you is sent.`, `<input id="updates" type="checkbox" data-set="updates" ${c.updates ? "checked" : ""}>`, null, "updates")}</div>
-  <h2>${t`Local API`}</h2><p><code>http://127.0.0.1:${location.port}/v1</code></p><p class="dim small">${t`Compatible with OpenAI, and reachable from this computer only.`}</p><p class="dim small" style="margin-top:32px">Quarry ${esc(s.version)}</p>`);
+  <h2>${t`Local API`}</h2><p><code>http://127.0.0.1:${location.port}/v1</code></p><p class="dim small">${t`Compatible with OpenAI, and reachable from this computer only.`}</p><div class="row" style="margin-top:32px"><span class="grow dim small">Quarry ${esc(s.version)}</span>${button("updateCheck", "", t`Check for updates`, "quiet")}</div>`);
 }
 
 /** Which agent sees which model, all in one table. */

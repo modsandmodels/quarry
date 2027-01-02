@@ -50,6 +50,8 @@ Download the latest version from [Releases](https://github.com/modsandmodels/qua
 
 On Windows the installer is not signed, so SmartScreen warns about it: check the file against `SHA256SUMS.txt`, then choose **More info** and **Run anyway**. On Linux make the AppImage executable first.
 
+After that Quarry updates itself when you say so: it tells you that a version is out, one click downloads and checks it, another restarts. The unpacked archives (`.zip`, `.tar.gz`) are updated by hand.
+
 Then send a message from any program that speaks OpenAI's language:
 
 ```sh

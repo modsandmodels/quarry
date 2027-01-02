@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process";
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, session, shell, Tray } from "electron";
 import { xdgAutostart } from "../core/autostart.ts";
+import { appImage, installer } from "../core/news.ts";
 import { Quarry } from "../core/quarry.ts";
 import { createServer, listen } from "../core/server.ts";
 import { configHome } from "../core/util.ts";
@@ -13,11 +15,32 @@ let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let url = "";
 let quitting = false;
+/** What to start once Quarry is closed: itself, in its new version. */
+let next: (() => void) | null = null;
 
 app.setPath("userData", path.join(configHome(), "window"));
 app.setName("Quarry");
 // The interface is plain text and lines: leave all VRAM to the models.
 app.disableHardwareAcceleration();
+
+/** Starts a program that outlives this one. */
+const open = (file: string, args: string[], env = process.env) => spawn(file, args, { detached: true, stdio: "ignore", env, cwd: path.dirname(file) }).unref();
+
+/** The environment without what the AppImage added: its folder goes away with it. */
+function outside(): NodeJS.ProcessEnv {
+  const { APPIMAGE: _a, APPDIR: dir, ARGV0: _b, OWD: _c, ...env } = process.env;
+  if (dir) for (const [k, v] of Object.entries(env)) if (v?.includes(dir)) { const rest = v.split(":").filter((x) => x && !x.startsWith(dir)).join(":"); if (rest) env[k] = rest; else delete env[k]; }
+  return env;
+}
+
+/** The copy that an update replaces. Another AppImage that started this program is not it. */
+function ownCopy() {
+  const { APPIMAGE: image, APPDIR: dir } = process.env;
+  // The answer to the click goes out first.
+  const restart = (f: () => void) => { next = f; setTimeout(() => app.quit(), 200); };
+  if (process.platform === "win32") return installer(process.execPath, (setup) => restart(() => open(setup, ["--updated", "/S", "--force-run"])));
+  return image && dir && process.execPath.startsWith(dir + path.sep) ? appImage(image, () => restart(() => open(image, [], outside()))) : null;
+}
 
 function show() {
   if (win) { win.show(); win.focus(); return; }
@@ -57,6 +80,7 @@ else {
       await q.store.load();
       q.port = await listen(server, q.store.config.port);
       url = `http://127.0.0.1:${q.port}/`;
+      if (app.isPackaged) q.news.copy = await ownCopy();
       await q.start();
     } catch (e) {
       dialog.showErrorBox(t`Quarry cannot start`, t`${(e as Error).message}\n\nClose the other program, or change "port" in ${q.store.file}.`);
@@ -97,6 +121,9 @@ else {
     quitting = true;
     server.closeAllConnections();
     server.close();
-    void q.close().finally(() => app.exit(0));
+    void q.close().finally(() => {
+      app.releaseSingleInstanceLock();
+      try { next?.(); } finally { app.exit(0); }
+    });
   });
 }

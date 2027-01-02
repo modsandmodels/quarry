@@ -175,13 +175,16 @@ export function welcome(): string {
 /** A new Quarry, said in the sidebar and explained when asked. */
 export function news() {
   const v = state!.news;
-  put("navNews", v ? `<button type="button" data-act="news" data-key="news">${t`Quarry ${esc(v.version)} is out`}</button>` : "");
+  const u = state!.update, whats = (text: string, cls = "") => `<button type="button" class="${cls}" data-act="news" data-key="news">${text}</button>`;
+  put("navNews", !v ? "" : u?.status === "ready" ? `<button type="button" class="ready" data-act="restart" data-key="restart"><strong>${t`Quarry ${esc(u.version)} is ready`}</strong><span>${t`Click here to restart`}</span></button>`
+    : u?.status === "downloading" ? `<div class="row"><span class="grow">${t`Updating`} · ${n(Math.floor(u.progress * 100))}%</span>${button("updateCancel", "", t`Cancel`, "quiet")}</div><div class="bar slim"><i style="width:${(u.progress * 100).toFixed(0)}%"></i></div>`
+    : `${whats(t`Quarry ${esc(v.version)} is out`, "quiet")}${u?.error ? `<p class="bad small">${esc(u.error)}</p>` : ""}${v.possible ? button("update", "", u?.error ? t`Try again` : t`Update`, "primary") : ""}`);
 }
 function openNews() {
   const v = state!.news, d = $<HTMLDialogElement>("dialog");
   if (!v) return;
   d.onclose = null;
-  d.innerHTML = `<h1>Quarry ${esc(v.version)}</h1><p class="dim small">${t`You have ${esc(state!.version)}`} · ${day(v.at)}</p><div class="notes" id="newsText"></div><div class="row"><a class="button primary" href="${esc(v.url)}" target="_blank" rel="noreferrer">${t`Download page`}</a><button type="button" data-act="close">${t`Close`}</button></div>`;
+  d.innerHTML = `<h1>Quarry ${esc(v.version)}</h1><p class="dim small">${t`You have ${esc(state!.version)}`} · ${day(v.at)}</p><div class="notes" id="newsText"></div><div class="row">${!v.possible ? `<a class="button primary" href="${esc(v.url)}" target="_blank" rel="noreferrer">${t`Download page`}</a>` : state!.update && state!.update.status !== "error" ? "" : button("update", "", t`Update`, "primary")}<button type="button" data-act="close">${t`Close`}</button></div>`;
   const body = document.createElement("div");
   body.className = "readme";
   body.append(markdown(v.notes, v.url));
@@ -191,6 +194,14 @@ function openNews() {
 
 export const engineActions: Record<string, (arg: string) => unknown> = {
   engine, engineAdd: add, news: openNews,
+  update: async () => { await call("POST", "/api/update"); $<HTMLDialogElement>("dialog").close(); },
+  updateCancel: () => call("POST", "/api/update/cancel"),
+  updateCheck: async () => { apply(await call("POST", "/api/update/check")); if (state!.news) openNews(); else toast(t`Quarry is up to date.`); },
+  restart: async () => {
+    const s = state!, busy = s.engine.inFlight > 0 || !!s.drawing || !!s.speaking;
+    if (busy && !confirm(t`Quarry is at work. Stop it and restart?`)) return;
+    await call("POST", "/api/update/restart", { force: busy });
+  },
   engineCheck: async () => { apply(await call("POST", "/api/engines/check")); if (!state!.backends.some((b) => b.update)) toast(t`The engines are up to date.`); },
   engineUpdate: async (id) => apply(await call("POST", `/api/engines/${encodeURIComponent(id)}`)),
   engineCancel: () => call("POST", "/api/engines/cancel"),

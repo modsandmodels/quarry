@@ -2,6 +2,8 @@ name: real
 # Engines, models, pictures and voices for real on clean computers, Windows included. Gigabytes of downloads: started by hand before a release.
 on:
   workflow_dispatch:
+    inputs:
+      what: { description: Which, type: choice, default: all, options: [all, text, images, voice, basalt, update] }
 permissions:
   contents: read
 jobs:
@@ -10,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-        what: [text, images, voice, basalt]
+        what: ${{ fromJSON(inputs.what == 'all' && '["text","images","voice","basalt","update"]' || format('["{0}"]', inputs.what)) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -18,7 +20,18 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: npm ci --ignore-scripts
-      - run: node scripts/try-for-real.ts ${{ matrix.what }}
+      - if: matrix.what != 'update'
+        run: node scripts/try-for-real.ts ${{ matrix.what }}
+      - if: matrix.what == 'update'
+        run: node node_modules/electron/install.js && node node_modules/esbuild/install.js && node scripts/try-update.ts build
+      # A screen, and what Ubuntu asks of an AppImage.
+      - if: matrix.what == 'update' && runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update -qq && (sudo apt-get install -y -qq xvfb libfuse2t64 || sudo apt-get install -y -qq xvfb libfuse2)
+          xvfb-run -a node scripts/try-update.ts run
+      - if: matrix.what == 'update' && runner.os == 'Windows'
+        run: node scripts/try-update.ts run
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "${{ matrix.what }}-${{ matrix.os }}", path: made/, if-no-files-found: ignore }

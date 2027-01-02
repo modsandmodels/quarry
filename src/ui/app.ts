@@ -206,7 +206,8 @@ function edit(id: string) {
 export function go(page: string) { (document.activeElement as HTMLElement | null)?.blur(); view = page; render(); }
 
 export function apply(s: State) {
-  if (s.language !== document.documentElement.lang) return location.reload(); // every text is written once, in the page's language
+  // Every text is written once, in the page's language; and a page left open belongs to the version that wrote it.
+  if (s.language !== document.documentElement.lang || (state && s.version !== state.version)) return location.reload();
   state = s; render();
 }
 

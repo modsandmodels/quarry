@@ -86,6 +86,17 @@ While a model loads, a streaming request receives `: loading` comments after 4 s
 | `POST /api/engines/check` | Looks for new versions. They appear as `update` beside each engine in the state. |
 | `DELETE /api/engines/ID` | Removes what Quarry installed. A folder of yours is never touched. |
 
+## Updating Quarry
+
+`news` in the state is the version that is out, or null; `news.possible` says whether this copy can replace itself. `update` follows the work: `{"version", "status", "progress", "error"}`, where `status` is `downloading`, `ready` or `error`.
+
+| Request | Body |
+| --- | --- |
+| `POST /api/update/check` | Looks for a new version now. |
+| `POST /api/update` | Downloads that version, checks it and puts it in place. Answers at once. |
+| `POST /api/update/cancel` | Stops the download. |
+| `POST /api/update/restart` | `{"force"}`. Once `status` is `ready`: closes Quarry, unloading the model, and opens the new version. Refused with 409 while Quarry is at work, unless `force` is true. |
+
 ## Voices
 
 | Request | Body |
